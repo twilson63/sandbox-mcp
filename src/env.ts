@@ -15,12 +15,12 @@ export function loadEnv() {
 
   for (const path of candidates) {
     if (existsSync(path)) {
-      config({ path });
+      config({ path, override: true });
       loaded = true;
       return;
     }
   }
 
-  config();
+  config({ override: true });
   loaded = true;
 }
