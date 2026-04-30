@@ -42,6 +42,8 @@ type DaytonaSandboxProviderOptions = {
   env?: Record<string, string | undefined>;
 };
 
+const DEFAULT_APP_PORT = 4646;
+
 export class DaytonaSandboxProvider implements SandboxProvider {
   private sandboxId: string | null = null;
   private sandbox: DaytonaSandbox | null = null;
@@ -155,7 +157,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     const sandbox = await this.requireSandbox();
 
     const startResult = await sandbox.process.executeCommand(
-      'cd app && (nohup npm start > /tmp/app.log 2>&1 &) && echo started',
+      `cd app && (nohup env PORT=${DEFAULT_APP_PORT} npm start > /tmp/app.log 2>&1 &) && echo started`,
       undefined,
       undefined,
       30,
@@ -171,11 +173,11 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       };
     }
 
-    await this.waitForHttpPort(sandbox, 3000, 60);
-    return this.getPreview(3000);
+    await this.waitForHttpPort(sandbox, DEFAULT_APP_PORT, 60);
+    return this.getPreview(DEFAULT_APP_PORT);
   }
 
-  async getPreview(port = 3000): Promise<SandboxStatus> {
+  async getPreview(port = DEFAULT_APP_PORT): Promise<SandboxStatus> {
     const sandbox = await this.requireSandbox();
     const preview = sandbox.getSignedPreviewUrl
       ? await sandbox.getSignedPreviewUrl(port, 60 * 60)

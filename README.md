@@ -25,6 +25,8 @@ These tools let an agent:
 - start an application in `app/`
 - obtain a preview URL for display in a UX frame
 
+By default, apps are launched on port `4646` to avoid the common local collisions around `3000` and `3001`. The preview tool remains overridable by port.
+
 ## Why this exists
 
 Instead of building a custom planner / executor / approval runtime inside an app backend, this spike explores a simpler architecture:
@@ -122,7 +124,7 @@ Run a shell command inside the sandbox.
 ---
 
 ### `sandbox_run_app`
-Start the app in `app/` by running `npm start`, wait for port `3000`, and return a preview URL.
+Start the app in `app/` by running `npm start` with `PORT=4646`, wait for port `4646`, and return a preview URL.
 
 **Input:** none
 
@@ -136,12 +138,12 @@ Return a preview URL for a running HTTP server on a port without restarting the 
 **Input:**
 ```json
 {
-  "port": 3000
+  "port": 4646
 }
 ```
 
 **Notes:**
-- defaults to `3000`
+- defaults to `4646`
 - useful for rendering the running app in a UI frame
 
 ## Environment variables
