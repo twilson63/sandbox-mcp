@@ -18,4 +18,5 @@ export interface SandboxProvider {
   writeFile(path: string, content: string): Promise<void>;
   runCommand(command: string): Promise<CommandResult>;
   runApp(): Promise<SandboxStatus>;
+  getPreview(port?: number): Promise<SandboxStatus>;
 }

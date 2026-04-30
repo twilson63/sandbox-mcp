@@ -172,9 +172,14 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     }
 
     await this.waitForHttpPort(sandbox, 3000, 60);
+    return this.getPreview(3000);
+  }
+
+  async getPreview(port = 3000): Promise<SandboxStatus> {
+    const sandbox = await this.requireSandbox();
     const preview = sandbox.getSignedPreviewUrl
-      ? await sandbox.getSignedPreviewUrl(3000, 60 * 60)
-      : await sandbox.getPreviewLink(3000);
+      ? await sandbox.getSignedPreviewUrl(port, 60 * 60)
+      : await sandbox.getPreviewLink(port);
 
     return {
       workspaceId: this.sandboxId,

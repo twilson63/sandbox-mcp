@@ -72,6 +72,13 @@ async function main() {
     textResult(await sandbox.runApp()),
   );
 
+  server.tool(
+    'sandbox_preview',
+    'Return a preview URL for a running HTTP server on the given port without restarting the app.',
+    { port: z.number().int().positive().optional().describe('HTTP port to preview, defaults to 3000') } as any,
+    async (args: any) => textResult(await sandbox.getPreview(args.port ?? 3000)),
+  );
+
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }
