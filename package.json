@@ -1,0 +1,21 @@
+{
+  "name": "sandbox-mcp",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/scripts/daytona-mcp.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/scripts/daytona-mcp.js"
+  },
+  "dependencies": {
+    "@daytona/sdk": "^0.169.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "dotenv": "^16.4.7",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}
