@@ -365,13 +365,18 @@ An external agent can use this server to:
 
 ## Scout deploy bootstrap
 
-For the first deploy, set these values in `.env` locally:
+For deploys, set these values in `.env` locally:
 
 ```env
 SCOUTOS_LIVE_API_KEY=...
 SCOUTOS_LIVE_SUBDOMAIN=...
 # optional if Scout requires it for the chosen subdomain
 SCOUTOS_LIVE_PUBLISH_CODE=...
+
+DAYTONA_API_KEY=...
+DAYTONA_API_URL=https://app.daytona.io/api
+DAYTONA_TARGET=us
+SANDBOX_API_KEYS=replace-me
 ```
 
 Then:
@@ -385,4 +390,7 @@ Notes:
 - the deploy script packages a committed git ref using `git archive`
 - if you run it with `HEAD`, the working tree must be clean
 - passing an explicit ref like `./scripts/deploy-scout.sh main` deploys that ref
+- the script now sends app env vars in the Scout publish request using the `env=` query parameter
+- by default it includes: `DAYTONA_API_KEY`, `DAYTONA_API_URL`, `DAYTONA_TARGET`, `SANDBOX_API_KEYS`, `SANDBOX_API_KEYS_JSON`, `PORT`, `HOST`
+- override the env allowlist with `SCOUT_DEPLOY_ENV_KEYS=KEY1,KEY2,...` if needed
 - the script checks `https://<subdomain>.scoutos.live/health` after a successful build

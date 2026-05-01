@@ -15,6 +15,7 @@ SCOUT_BASE_URL="${SCOUTOS_LIVE_BASE_URL:-${SCOUT_BASE_URL:-https://scoutos.live}
 SCOUT_API_KEY="${SCOUTOS_LIVE_API_KEY:-${SCOUT_API_KEY:-}}"
 SCOUT_SUBDOMAIN="${SCOUTOS_LIVE_SUBDOMAIN:-${SCOUT_SUBDOMAIN:-}}"
 SCOUT_PUBLISH_CODE="${SCOUTOS_LIVE_PUBLISH_CODE:-${SCOUT_PUBLISH_CODE:-}}"
+SCOUT_DEPLOY_ENV_KEYS="${SCOUT_DEPLOY_ENV_KEYS:-DAYTONA_API_KEY,DAYTONA_API_URL,DAYTONA_TARGET,SANDBOX_API_KEYS,SANDBOX_API_KEYS_JSON,PORT,HOST}"
 DEPLOY_REF="${1:-HEAD}"
 POLL_INTERVAL_SECONDS="${POLL_INTERVAL_SECONDS:-5}"
 MAX_POLLS="${MAX_POLLS:-180}"
@@ -60,6 +61,35 @@ git archive --format=tar.gz --output="$ARCHIVE_FILE" "$DEPLOY_REF"
 BUILD_URL="${SCOUT_BASE_URL%/}/api/build?subdomain=${SCOUT_SUBDOMAIN}"
 if [[ -n "$SCOUT_PUBLISH_CODE" ]]; then
   BUILD_URL+="&code=${SCOUT_PUBLISH_CODE}"
+fi
+
+DEPLOY_ENV_JSON="$(python3 - <<'PY'
+import json, os
+keys = [key.strip() for key in os.environ.get('SCOUT_DEPLOY_ENV_KEYS', '').split(',') if key.strip()]
+values = {}
+for key in keys:
+    value = os.environ.get(key)
+    if value:
+        values[key] = value
+print(json.dumps(values, separators=(',', ':')))
+PY
+)"
+
+DEPLOY_ENV_COUNT="$(python3 - <<'PY' "$DEPLOY_ENV_JSON"
+import json, sys
+print(len(json.loads(sys.argv[1])))
+PY
+)"
+
+if [[ "$DEPLOY_ENV_COUNT" -gt 0 ]]; then
+  BUILD_URL+="&env=$(python3 - <<'PY' "$DEPLOY_ENV_JSON"
+import sys, urllib.parse
+print(urllib.parse.quote(sys.argv[1], safe=''))
+PY
+)"
+  printf 'Including %s app env vars in deploy request: %s\n' "$DEPLOY_ENV_COUNT" "$SCOUT_DEPLOY_ENV_KEYS"
+else
+  echo 'No app env vars included in deploy request.'
 fi
 
 printf 'Uploading build context to %s\n' "$BUILD_URL"
