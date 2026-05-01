@@ -63,7 +63,7 @@ if [[ -n "$SCOUT_PUBLISH_CODE" ]]; then
   BUILD_URL+="&code=${SCOUT_PUBLISH_CODE}"
 fi
 
-DEPLOY_ENV_JSON="$(python3 - <<'PY'
+DEPLOY_ENV_JSON="$(SCOUT_DEPLOY_ENV_KEYS="$SCOUT_DEPLOY_ENV_KEYS" python3 - <<'PY'
 import json, os
 keys = [key.strip() for key in os.environ.get('SCOUT_DEPLOY_ENV_KEYS', '').split(',') if key.strip()]
 values = {}

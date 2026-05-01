@@ -8,6 +8,7 @@
     "dev:http": "tsx src/scripts/http-server.ts",
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test test/*.test.mjs",
+    "smoke:scout": "node scripts/smoke-scout.mjs",
     "start": "node dist/scripts/daytona-mcp.js",
     "start:http": "node dist/scripts/http-server.js"
   },

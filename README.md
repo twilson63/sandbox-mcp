@@ -359,6 +359,7 @@ An external agent can use this server to:
 - `npm run dev:http` — run authenticated HTTP server via tsx
 - `npm run build` — compile TypeScript
 - `npm test` — build and run the full test suite
+- `npm run smoke:scout` — hit a deployed Scout app `/health` and authenticated `/sandbox/status`
 - `npm start` — run compiled stdio MCP server
 - `npm run start:http` — run compiled authenticated HTTP server
 - `./scripts/deploy-scout.sh [git-ref]` — package a committed git ref and deploy it to scoutos.live
