@@ -70,6 +70,20 @@ Content-Type: application/json
 ### `GET /health`
 Health check. Does not require auth.
 
+Returns `200` even before the service is fully configured so hosted platforms can keep the app alive long enough for dashboard-based env setup.
+
+Example response before API keys are configured:
+
+```json
+{
+  "ok": true,
+  "configured": false,
+  "auth": {
+    "apiKeysConfigured": 0
+  }
+}
+```
+
 ### `GET /sandbox/status`
 Return the current sandbox status.
 
@@ -239,6 +253,7 @@ Notes:
 - `PORT` is used by the hosted HTTP server and defaults to `3000`
 - `SANDBOX_API_KEYS` is the simplest option for now
 - `SANDBOX_API_KEYS_JSON` is better if you want named keys and future per-key scopes
+- if no sandbox API keys are configured yet, the server still starts and `/health` returns `200`, but protected sandbox routes return `503` until configuration is completed
 
 ## Local development
 

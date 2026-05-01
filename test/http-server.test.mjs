@@ -55,7 +55,11 @@ test('health endpoint is public', async (t) => {
 
   const response = await fetch(`${baseUrl}/health`);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true });
+  assert.deepEqual(await response.json(), {
+    ok: true,
+    configured: true,
+    auth: { apiKeysConfigured: 1 },
+  });
 });
 
 test('protected endpoint requires bearer auth', async (t) => {
@@ -66,6 +70,31 @@ test('protected endpoint requires bearer auth', async (t) => {
   assert.equal(response.status, 401);
   assert.equal(response.headers.get('www-authenticate'), 'Bearer');
   assert.deepEqual(await response.json(), { error: 'Missing Authorization header' });
+});
+
+test('unconfigured server still passes health but blocks protected routes', async (t) => {
+  const server = createHttpServer({ operations: createOperations(), apiKeys: [] });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : null;
+  assert.ok(port);
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const health = await fetch(`${baseUrl}/health`);
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), {
+    ok: true,
+    configured: false,
+    auth: { apiKeysConfigured: 0 },
+  });
+
+  const protectedResponse = await fetch(`${baseUrl}/sandbox/status`);
+  assert.equal(protectedResponse.status, 503);
+  assert.deepEqual(await protectedResponse.json(), {
+    error: 'Server not configured yet. Set SANDBOX_API_KEYS or SANDBOX_API_KEYS_JSON and redeploy.',
+  });
 });
 
 test('protected endpoint works with valid bearer auth', async (t) => {

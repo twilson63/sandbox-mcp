@@ -8,13 +8,16 @@ export type HttpServerOptions = {
   apiKeys: ApiKeyRecord[];
 };
 
+class ServiceUnavailableError extends Error {}
+
 class BadRequestError extends Error {}
 
 export function createHttpServer(options: HttpServerOptions): Server {
   const { operations, apiKeys } = options;
+  const isConfigured = apiKeys.length > 0;
 
   const routes: Record<string, (body: any) => Promise<unknown>> = {
-    'GET /health': async () => ({ ok: true }),
+    'GET /health': async () => ({ ok: true, configured: isConfigured, auth: { apiKeysConfigured: apiKeys.length } }),
     'GET /sandbox/status': async () => await operations.status(),
     'POST /sandbox/start': async () => await operations.start(),
     'POST /sandbox/list-files': async (body) => await operations.listFiles(body ?? {}),
@@ -33,7 +36,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
     try {
       await handleRequest(request, response, routes, apiKeys);
     } catch (error) {
-      const statusCode = error instanceof BadRequestError ? 400 : 500;
+      const statusCode = error instanceof BadRequestError ? 400 : error instanceof ServiceUnavailableError ? 503 : 500;
       sendJson(response, statusCode, {
         error: error instanceof Error ? error.message : 'Internal server error',
       });
@@ -58,6 +61,10 @@ async function handleRequest(
   }
 
   if (routeKey !== 'GET /health') {
+    if (apiKeys.length === 0) {
+      throw new ServiceUnavailableError('Server not configured yet. Set SANDBOX_API_KEYS or SANDBOX_API_KEYS_JSON and redeploy.');
+    }
+
     const auth = authenticateBearerToken(request.headers.authorization, apiKeys);
     if (!auth.ok) {
       response.setHeader('WWW-Authenticate', 'Bearer');

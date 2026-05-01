@@ -14,7 +14,7 @@ const host = process.env.HOST ?? '0.0.0.0';
 
 async function main() {
   if (apiKeys.length === 0) {
-    throw new Error('No API keys configured. Set SANDBOX_API_KEYS or SANDBOX_API_KEYS_JSON before starting the HTTP server.');
+    console.warn('sandbox-mcp warning: no API keys configured yet; only /health will be usable until SANDBOX_API_KEYS or SANDBOX_API_KEYS_JSON is set.');
   }
 
   const server = createHttpServer({ operations, apiKeys });

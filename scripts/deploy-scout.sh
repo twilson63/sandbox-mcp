@@ -111,12 +111,14 @@ PY
 }
 
 is_terminal_success() {
-  local value="${1,,}"
+  local value
+  value="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   [[ "$value" == "success" || "$value" == "succeeded" || "$value" == "ready" || "$value" == "completed" || "$value" == "deployed" ]]
 }
 
 is_terminal_failure() {
-  local value="${1,,}"
+  local value
+  value="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   [[ "$value" == "failed" || "$value" == "error" || "$value" == "cancelled" || "$value" == "canceled" || "$value" == "timeout" ]]
 }
 
