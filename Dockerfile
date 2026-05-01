@@ -5,5 +5,7 @@ RUN npm install
 COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build
+RUN chown -R node:node /app
+USER node
 ENV NODE_ENV=production
 CMD ["node", "dist/scripts/http-server.js"]
