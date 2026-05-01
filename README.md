@@ -1,12 +1,17 @@
 # sandbox-mcp
 
-A minimal Daytona-backed MCP server that exposes sandbox operations as tools for coding agents.
+A minimal Daytona-backed sandbox service that exposes sandbox operations to coding agents over MCP stdio and a small authenticated HTTP API.
 
 This project is a spike intended to make Daytona workspaces agent-friendly without building a custom agent runtime in the middle. The idea is to let an external agent platform such as Scout orchestrate dialogue, planning, and tool use, while this server provides the concrete sandbox capabilities.
 
 ## What it provides
 
-The MCP server exposes a small set of tools over stdio:
+The project exposes the same sandbox operations in two forms:
+
+- **MCP over stdio** for local agent integrations
+- **Authenticated HTTP API** for hosted deployment on platforms such as scoutos.live
+
+Both entrypoints expose the same core operations:
 
 - `sandbox_start`
 - `sandbox_status`
@@ -40,13 +45,77 @@ This keeps the sandbox layer focused and makes it easier to iterate on the agent
 
 ## Transport
 
-This server currently runs as a **stdio MCP server**.
+This repo now supports two entrypoints:
 
-That makes it useful for local agent integrations and platforms that can launch MCP tool servers as child processes.
+- **stdio MCP server** for local agent integrations
+- **HTTP JSON server** for hosted deployment
 
-If your deployment platform expects **HTTP MCP transport**, you will need a second entrypoint using the MCP SDK HTTP / streamable transport. This spike focuses on the smallest working stdio version first.
+The hosted HTTP server is intentionally simple. It accepts a bearer token in the standard header form:
 
-## Tool reference
+```http
+Authorization: Bearer <api_key>
+```
+
+API keys are configured via environment variables for now.
+
+## HTTP API reference
+
+All sandbox HTTP endpoints require:
+
+```http
+Authorization: Bearer <api_key>
+Content-Type: application/json
+```
+
+### `GET /health`
+Health check. Does not require auth.
+
+### `GET /sandbox/status`
+Return the current sandbox status.
+
+### `POST /sandbox/start`
+Start or reuse the configured sandbox.
+
+### `POST /sandbox/list-files`
+```json
+{
+  "path": "."
+}
+```
+
+### `POST /sandbox/read-file`
+```json
+{
+  "path": "app/index.js"
+}
+```
+
+### `POST /sandbox/write-file`
+```json
+{
+  "path": "app/index.js",
+  "content": "console.log('hello')"
+}
+```
+
+### `POST /sandbox/run-command`
+```json
+{
+  "command": "cd app && npm install"
+}
+```
+
+### `POST /sandbox/run-app`
+Start the app in `app/` and return status with `previewUrl`.
+
+### `POST /sandbox/preview`
+```json
+{
+  "port": 4646
+}
+```
+
+## MCP tool reference
 
 ### `sandbox_start`
 Start or reuse the configured Daytona sandbox.
@@ -156,7 +225,20 @@ Example:
 DAYTONA_API_KEY=
 DAYTONA_API_URL=https://app.daytona.io/api
 DAYTONA_TARGET=us
+PORT=3000
+SANDBOX_API_KEYS=local-dev-key,another-client-key
 ```
+
+You can also use structured JSON instead of a comma-separated list:
+
+```env
+SANDBOX_API_KEYS_JSON=[{"name":"scout-client","key":"replace-me","scopes":["read","write","exec"]}]
+```
+
+Notes:
+- `PORT` is used by the hosted HTTP server and defaults to `3000`
+- `SANDBOX_API_KEYS` is the simplest option for now
+- `SANDBOX_API_KEYS_JSON` is better if you want named keys and future per-key scopes
 
 ## Local development
 
@@ -172,13 +254,19 @@ Copy env template:
 cp .env.example .env
 ```
 
-Fill in your Daytona credentials, then run:
+Fill in your Daytona credentials, then run one of:
 
 ```bash
 npm run dev
 ```
 
-Because this is a stdio MCP server, it will wait for an MCP client to connect via stdio.
+This starts the stdio MCP server.
+
+For the hosted HTTP server:
+
+```bash
+npm run dev:http
+```
 
 ## Build
 
@@ -186,10 +274,18 @@ Because this is a stdio MCP server, it will wait for an MCP client to connect vi
 npm run build
 ```
 
-## Start compiled server
+## Start compiled servers
+
+stdio MCP server:
 
 ```bash
 npm start
+```
+
+HTTP server:
+
+```bash
+npm run start:http
 ```
 
 ## Docker
@@ -203,12 +299,15 @@ docker build -t sandbox-mcp .
 Run container:
 
 ```bash
-docker run --rm -it \
+docker run --rm -it -p 3000:3000 \
   -e DAYTONA_API_KEY=... \
   -e DAYTONA_API_URL=https://app.daytona.io/api \
   -e DAYTONA_TARGET=us \
+  -e SANDBOX_API_KEYS=replace-me \
   sandbox-mcp
 ```
+
+The Docker image now starts the HTTP server by default for hosted deployment.
 
 ## Example agent use cases
 
@@ -224,15 +323,16 @@ An external agent can use this server to:
 
 ## Current limitations
 
-- stdio transport only
-- no authentication layer beyond Daytona credentials
+- API key auth is env-backed only for now
 - no multi-session persistence beyond process state
 - no explicit app stop/restart tool yet
 - no built-in policy enforcement beyond the tool surface itself
+- no per-key authorization enforcement yet beyond successful authentication
 
 ## Good next steps
 
-- add HTTP MCP transport for hosted deployment
+- add per-key scopes such as `read`, `write`, and `exec`
+- add HTTP MCP transport if Scout wants native MCP instead of JSON endpoints
 - add sandbox restart / stop helpers
 - add optional file search helper
 - add better session identity / sandbox mapping
@@ -241,5 +341,33 @@ An external agent can use this server to:
 ## Scripts
 
 - `npm run dev` — run stdio MCP server via tsx
+- `npm run dev:http` — run authenticated HTTP server via tsx
 - `npm run build` — compile TypeScript
-- `npm start` — run compiled server
+- `npm test` — build and run the full test suite
+- `npm start` — run compiled stdio MCP server
+- `npm run start:http` — run compiled authenticated HTTP server
+- `./scripts/deploy-scout.sh [git-ref]` — package a committed git ref and deploy it to scoutos.live
+
+## Scout deploy bootstrap
+
+For the first deploy, set these values in `.env` locally:
+
+```env
+SCOUTOS_LIVE_API_KEY=...
+SCOUTOS_LIVE_SUBDOMAIN=...
+# optional if Scout requires it for the chosen subdomain
+SCOUTOS_LIVE_PUBLISH_CODE=...
+```
+
+Then:
+
+```bash
+npm test
+./scripts/deploy-scout.sh
+```
+
+Notes:
+- the deploy script packages a committed git ref using `git archive`
+- if you run it with `HEAD`, the working tree must be clean
+- passing an explicit ref like `./scripts/deploy-scout.sh main` deploys that ref
+- the script checks `https://<subdomain>.scoutos.live/health` after a successful build

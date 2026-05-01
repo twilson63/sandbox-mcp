@@ -6,4 +6,4 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build
 ENV NODE_ENV=production
-CMD ["node", "dist/scripts/daytona-mcp.js"]
+CMD ["node", "dist/scripts/http-server.js"]

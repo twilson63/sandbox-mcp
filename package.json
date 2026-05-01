@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "tsx src/scripts/daytona-mcp.ts",
+    "dev:http": "tsx src/scripts/http-server.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/scripts/daytona-mcp.js"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "start": "node dist/scripts/daytona-mcp.js",
+    "start:http": "node dist/scripts/http-server.js"
   },
   "dependencies": {
     "@daytona/sdk": "^0.169.0",
