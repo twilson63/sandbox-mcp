@@ -126,6 +126,7 @@ for ((i=1; i<=MAX_POLLS; i++)); do
     curl -sS \
       -o "$STATUS_FILE" \
       -w '%{http_code}' \
+      -H "X-API-Key: ${SCOUT_API_KEY}" \
       "$STATUS_URL"
   )"
 
@@ -144,7 +145,7 @@ for ((i=1; i<=MAX_POLLS; i++)); do
 
   if is_terminal_failure "$LAST_STATUS"; then
     echo "Build failed with status: $LAST_STATUS" >&2
-    curl -sS "$LOGS_URL" -o "$LOGS_FILE" || true
+    curl -sS -H "X-API-Key: ${SCOUT_API_KEY}" "$LOGS_URL" -o "$LOGS_FILE" || true
     echo '--- build logs ---' >&2
     cat "$LOGS_FILE" >&2 || true
     echo '--- end build logs ---' >&2
@@ -156,7 +157,7 @@ done
 
 if ! is_terminal_success "$LAST_STATUS"; then
   echo "Timed out waiting for terminal success status" >&2
-  curl -sS "$LOGS_URL" -o "$LOGS_FILE" || true
+  curl -sS -H "X-API-Key: ${SCOUT_API_KEY}" "$LOGS_URL" -o "$LOGS_FILE" || true
   echo '--- build logs ---' >&2
   cat "$LOGS_FILE" >&2 || true
   echo '--- end build logs ---' >&2
