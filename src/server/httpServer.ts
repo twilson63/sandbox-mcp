@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
 import { authenticateBearerToken, type ApiKeyRecord } from './auth.js';
+import { createMcpHttpHandler } from './httpMcp.js';
 import type { SandboxOperations } from './operations.js';
 
 export type HttpServerOptions = {
@@ -15,6 +16,7 @@ class BadRequestError extends Error {}
 export function createHttpServer(options: HttpServerOptions): Server {
   const { operations, apiKeys } = options;
   const isConfigured = apiKeys.length > 0;
+  const mcpHandler = createMcpHttpHandler({ operations, apiKeys });
 
   const routes: Record<string, (body: any) => Promise<unknown>> = {
     'GET /health': async () => ({ ok: true, configured: isConfigured, auth: { apiKeysConfigured: apiKeys.length } }),
@@ -34,6 +36,12 @@ export function createHttpServer(options: HttpServerOptions): Server {
 
   return createServer(async (request, response) => {
     try {
+      const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
+      if (url.pathname === '/mcp') {
+        await mcpHandler(request, response);
+        return;
+      }
+
       await handleRequest(request, response, routes, apiKeys);
     } catch (error) {
       const statusCode = error instanceof BadRequestError ? 400 : error instanceof ServiceUnavailableError ? 503 : 500;
