@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
+import type { SandboxTenantContext } from '../sandbox/types.js';
 import { authenticateBearerToken, type ApiKeyRecord } from './auth.js';
 import { createMcpHttpHandler } from './httpMcp.js';
 import type { SandboxOperations } from './operations.js';
@@ -10,7 +11,6 @@ export type HttpServerOptions = {
 };
 
 class ServiceUnavailableError extends Error {}
-
 class BadRequestError extends Error {}
 
 export function createHttpServer(options: HttpServerOptions): Server {
@@ -18,21 +18,25 @@ export function createHttpServer(options: HttpServerOptions): Server {
   const isConfigured = apiKeys.length > 0;
   const mcpHandler = createMcpHttpHandler({ operations, apiKeys });
 
-  const routes: Record<string, (body: any) => Promise<unknown>> = {
+  const routes: Record<string, (body: any, context: SandboxTenantContext) => Promise<unknown>> = {
     'GET /health': async () => ({ ok: true, configured: isConfigured, auth: { apiKeysConfigured: apiKeys.length } }),
-    'GET /sandbox/status': async () => await operations.status(),
-    'POST /sandbox/start': async () => await operations.start(),
-    'POST /sandbox/reset': async () => await operations.reset(),
-    'POST /sandbox/list-files': async (body) => await operations.listFiles(body ?? {}),
-    'POST /sandbox/read-file': async (body) => await operations.readFile({ path: requireString(body, 'path') }),
-    'POST /sandbox/write-file': async (body) =>
-      await operations.writeFile({
-        path: requireString(body, 'path'),
-        content: requireString(body, 'content'),
-      }),
-    'POST /sandbox/run-command': async (body) => await operations.runCommand({ command: requireString(body, 'command') }),
-    'POST /sandbox/run-app': async () => await operations.runApp(),
-    'POST /sandbox/preview': async (body) => await operations.preview({ port: optionalPositiveInt(body, 'port') }),
+    'GET /sandbox/status': async (_body, context) => await operations.status(context),
+    'POST /sandbox/start': async (_body, context) => await operations.start(context),
+    'POST /sandbox/reset': async (_body, context) => await operations.reset(context),
+    'POST /sandbox/list-files': async (body, context) => await operations.listFiles(body ?? {}, context),
+    'POST /sandbox/read-file': async (body, context) => await operations.readFile({ path: requireString(body, 'path') }, context),
+    'POST /sandbox/write-file': async (body, context) =>
+      await operations.writeFile(
+        {
+          path: requireString(body, 'path'),
+          content: requireString(body, 'content'),
+        },
+        context,
+      ),
+    'POST /sandbox/run-command': async (body, context) =>
+      await operations.runCommand({ command: requireString(body, 'command') }, context),
+    'POST /sandbox/run-app': async (_body, context) => await operations.runApp(context),
+    'POST /sandbox/preview': async (body, context) => await operations.preview({ port: optionalPositiveInt(body, 'port') }, context),
   };
 
   return createServer(async (request, response) => {
@@ -56,7 +60,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
 async function handleRequest(
   request: IncomingMessage,
   response: ServerResponse,
-  routes: Record<string, (body: any) => Promise<unknown>>,
+  routes: Record<string, (body: any, context: SandboxTenantContext) => Promise<unknown>>,
   apiKeys: ApiKeyRecord[],
 ) {
   const method = request.method ?? 'GET';
@@ -68,6 +72,8 @@ async function handleRequest(
     sendJson(response, 404, { error: 'Not found' });
     return;
   }
+
+  let context: SandboxTenantContext = { tenantId: 'default', sandboxName: 'default' };
 
   if (routeKey !== 'GET /health') {
     if (apiKeys.length === 0) {
@@ -82,10 +88,15 @@ async function handleRequest(
     }
 
     response.setHeader('X-Authenticated-Client', auth.apiKey.name);
+    context = { tenantId: auth.apiKey.name, sandboxName: 'default' };
   }
 
   const body = method === 'GET' ? undefined : await readJsonBody(request);
-  const result = await route(body);
+  if (routeKey !== 'GET /health') {
+    context = { ...context, sandboxName: resolveSandboxName(method, url, body) };
+  }
+
+  const result = await route(body, context);
   sendJson(response, 200, result);
 }
 
@@ -114,6 +125,17 @@ function requireString(body: any, key: string): string {
   }
 
   return body[key];
+}
+
+function resolveSandboxName(method: string, url: URL, body: any): string {
+  if (method === 'GET') {
+    const fromQuery = url.searchParams.get('sandbox');
+    return fromQuery?.trim() || 'default';
+  }
+
+  return body && typeof body === 'object' && typeof body.sandbox === 'string' && body.sandbox.trim()
+    ? body.sandbox.trim()
+    : 'default';
 }
 
 function optionalPositiveInt(body: any, key: string): number | undefined {

@@ -63,11 +63,20 @@ GET /sandbox/status
 Authorization: Bearer <token>
 ```
 
+Optional query parameter:
+
+```text
+?sandbox=crm-prototype
+```
+
 ### Start or reuse sandbox
 
 ```http
 POST /sandbox/start
 Authorization: Bearer <token>
+Content-Type: application/json
+
+{"sandbox":"crm-prototype"}
 ```
 
 If the stored Daytona workspace reference is stale, archived, or no longer authorized, the service may clear that cached state and create a fresh sandbox automatically.
@@ -77,6 +86,9 @@ If the stored Daytona workspace reference is stale, archived, or no longer autho
 ```http
 POST /sandbox/reset
 Authorization: Bearer <token>
+Content-Type: application/json
+
+{"sandbox":"crm-prototype"}
 ```
 
 Use this if the remote service is stuck on a stale Daytona sandbox id and you want to force the next start to create a fresh workspace.
@@ -88,7 +100,7 @@ POST /sandbox/list-files
 Authorization: Bearer <token>
 Content-Type: application/json
 
-{"path":"."}
+{"sandbox":"crm-prototype","path":"."}
 ```
 
 ### Read file
@@ -98,7 +110,7 @@ POST /sandbox/read-file
 Authorization: Bearer <token>
 Content-Type: application/json
 
-{"path":"app/index.js"}
+{"sandbox":"crm-prototype","path":"app/index.js"}
 ```
 
 ### Write file
@@ -108,7 +120,7 @@ POST /sandbox/write-file
 Authorization: Bearer <token>
 Content-Type: application/json
 
-{"path":"app/index.js","content":"console.log('hello')"}
+{"sandbox":"crm-prototype","path":"app/index.js","content":"console.log('hello')"}
 ```
 
 ### Run command
@@ -118,7 +130,7 @@ POST /sandbox/run-command
 Authorization: Bearer <token>
 Content-Type: application/json
 
-{"command":"pwd && ls -la"}
+{"sandbox":"crm-prototype","command":"pwd && ls -la"}
 ```
 
 ### Start app
@@ -126,6 +138,9 @@ Content-Type: application/json
 ```http
 POST /sandbox/run-app
 Authorization: Bearer <token>
+Content-Type: application/json
+
+{"sandbox":"crm-prototype"}
 ```
 
 This starts `npm start` in `app/` with `PORT=4646` inside the sandbox.
@@ -137,7 +152,7 @@ POST /sandbox/preview
 Authorization: Bearer <token>
 Content-Type: application/json
 
-{"port":4646}
+{"sandbox":"crm-prototype","port":4646}
 ```
 
 ## Typical workflow
@@ -154,6 +169,10 @@ Content-Type: application/json
 
 - The service may return a sandbox `workspaceId` once started.
 - The same bearer token must be sent on every protected request.
+- In hosted mode, one authenticated API key identity maps to one tenant namespace.
+- One tenant namespace can manage multiple named sandboxes.
+- Different API key identities are expected to get different isolated sandboxes.
+- Different sandbox names under the same API key are also isolated from each other.
 - `GET /health` returning `200` does not guarantee Daytona operations are started yet; it only means the service is alive.
 - If file or command requests fail with auth errors after one request succeeded, the client is likely dropping the `Authorization` header on follow-up calls.
 
@@ -171,10 +190,10 @@ If using MCP, configure:
 ```
 
 Expected MCP tools:
-- `sandbox_start`
-- `sandbox_status`
-- `sandbox_reset`
-- `sandbox_list_files`
+- `sandbox_start` (optional `sandbox` arg)
+- `sandbox_status` (optional `sandbox` arg)
+- `sandbox_reset` (optional `sandbox` arg)
+- `sandbox_list_files` (optional `sandbox` arg)
 - `sandbox_read_file`
 - `sandbox_write_file`
 - `sandbox_run_command`
@@ -186,6 +205,7 @@ Expected MCP tools:
 - Use REST if you only need reliable remote tool execution.
 - Use MCP if the host client already has stable MCP support.
 - Always start by checking `/health` and then calling `sandbox/start` or `sandbox/status`.
+- If you need more than one workspace under the same key, pass distinct sandbox names such as `default`, `crm-prototype`, or `landing-page`.
 - Prefer `list-files` + `read-file` before overwriting files.
 - Use `run-command` for dependency installation, test runs, and diagnostics.
 - Use `run-app` followed by `preview` when a browser-previewable app is needed.

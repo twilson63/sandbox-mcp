@@ -3,101 +3,104 @@ import assert from 'node:assert/strict';
 
 import { createSandboxOperations } from '../dist/server/operations.js';
 
+const DEFAULT_CONTEXT = { tenantId: 'default' };
+const BILL_CONTEXT = { tenantId: 'bill' };
+
 function createSandboxStub() {
   const calls = [];
   const sandbox = {
-    async start() {
-      calls.push(['start']);
-      return { workspaceId: 'ws-1', state: 'running', previewUrl: null, provider: 'stub' };
+    async start(context) {
+      calls.push(['start', context.tenantId]);
+      return { workspaceId: `ws-${context.tenantId}`, state: 'running', previewUrl: null, provider: 'stub' };
     },
-    async getStatus() {
-      calls.push(['getStatus']);
+    async getStatus(context) {
+      calls.push(['getStatus', context.tenantId]);
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'stub' };
     },
-    async reset() {
-      calls.push(['reset']);
+    async reset(context) {
+      calls.push(['reset', context.tenantId]);
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'stub' };
     },
-    async listFiles(path = '.') {
-      calls.push(['listFiles', path]);
+    async listFiles(context, path = '.') {
+      calls.push(['listFiles', context.tenantId, path]);
       return ['a.txt', 'b.txt'];
     },
-    async readFile(path) {
-      calls.push(['readFile', path]);
+    async readFile(context, path) {
+      calls.push(['readFile', context.tenantId, path]);
       return 'file-body';
     },
-    async writeFile(path, content) {
-      calls.push(['writeFile', path, content]);
+    async writeFile(context, path, content) {
+      calls.push(['writeFile', context.tenantId, path, content]);
     },
-    async runCommand(command) {
-      calls.push(['runCommand', command]);
+    async runCommand(context, command) {
+      calls.push(['runCommand', context.tenantId, command]);
       return { exitCode: 0, stdout: 'ok', stderr: '' };
     },
-    async runApp() {
-      calls.push(['runApp']);
-      return { workspaceId: 'ws-1', state: 'running', previewUrl: 'https://preview', provider: 'stub' };
+    async runApp(context) {
+      calls.push(['runApp', context.tenantId]);
+      return { workspaceId: `ws-${context.tenantId}`, state: 'running', previewUrl: 'https://preview', provider: 'stub' };
     },
-    async getPreview(port = 4646) {
-      calls.push(['getPreview', port]);
-      return { workspaceId: 'ws-1', state: 'running', previewUrl: `https://preview/${port}`, provider: 'stub' };
+    async getPreview(context, port = 4646) {
+      calls.push(['getPreview', context.tenantId, port]);
+      return { workspaceId: `ws-${context.tenantId}`, state: 'running', previewUrl: `https://preview/${port}`, provider: 'stub' };
     },
   };
 
   return { sandbox, calls };
 }
 
-test('operations delegate start, status, and reset', async () => {
+test('operations delegate start, status, and reset with tenant context', async () => {
   const { sandbox, calls } = createSandboxStub();
   const operations = createSandboxOperations(sandbox);
 
-  assert.deepEqual(await operations.start(), {
-    workspaceId: 'ws-1',
+  assert.deepEqual(await operations.start(BILL_CONTEXT), {
+    workspaceId: 'ws-bill',
     state: 'running',
     previewUrl: null,
     provider: 'stub',
   });
 
-  assert.deepEqual(await operations.status(), {
+  assert.deepEqual(await operations.status(BILL_CONTEXT), {
     workspaceId: null,
     state: 'not_started',
     previewUrl: null,
     provider: 'stub',
   });
 
-  assert.deepEqual(await operations.reset(), {
+  assert.deepEqual(await operations.reset(BILL_CONTEXT), {
     workspaceId: null,
     state: 'not_started',
     previewUrl: null,
     provider: 'stub',
   });
 
-  assert.deepEqual(calls, [['start'], ['getStatus'], ['reset']]);
+  assert.deepEqual(calls, [['start', 'bill'], ['getStatus', 'bill'], ['reset', 'bill']]);
 });
 
 test('operations normalize listFiles/readFile/writeFile payloads', async () => {
   const { sandbox, calls } = createSandboxStub();
   const operations = createSandboxOperations(sandbox);
 
-  assert.deepEqual(await operations.listFiles(), {
+  assert.deepEqual(await operations.listFiles({}, BILL_CONTEXT), {
     path: '.',
     files: ['a.txt', 'b.txt'],
   });
 
-  assert.deepEqual(await operations.readFile({ path: 'app/index.js' }), {
+  assert.deepEqual(await operations.readFile({ path: 'app/index.js' }, BILL_CONTEXT), {
     path: 'app/index.js',
     content: 'file-body',
   });
 
-  assert.deepEqual(await operations.writeFile({ path: 'app/index.js', content: 'héllo' }), {
+  assert.deepEqual(await operations.writeFile({ path: 'app/index.js', content: 'héllo' }, BILL_CONTEXT), {
     ok: true,
     path: 'app/index.js',
     bytes: Buffer.byteLength('héllo', 'utf8'),
   });
 
   assert.deepEqual(calls, [
-    ['listFiles', '.'],
-    ['readFile', 'app/index.js'],
-    ['writeFile', 'app/index.js', 'héllo'],
+    ['listFiles', 'bill', '.'],
+    ['readFile', 'bill', 'app/index.js'],
+    ['writeFile', 'bill', 'app/index.js', 'héllo'],
   ]);
 });
 
@@ -105,38 +108,38 @@ test('operations normalize runCommand/runApp/preview responses', async () => {
   const { sandbox, calls } = createSandboxStub();
   const operations = createSandboxOperations(sandbox);
 
-  assert.deepEqual(await operations.runCommand({ command: 'echo hi' }), {
+  assert.deepEqual(await operations.runCommand({ command: 'echo hi' }, DEFAULT_CONTEXT), {
     command: 'echo hi',
     exitCode: 0,
     stdout: 'ok',
     stderr: '',
   });
 
-  assert.deepEqual(await operations.runApp(), {
-    workspaceId: 'ws-1',
+  assert.deepEqual(await operations.runApp(DEFAULT_CONTEXT), {
+    workspaceId: 'ws-default',
     state: 'running',
     previewUrl: 'https://preview',
     provider: 'stub',
   });
 
-  assert.deepEqual(await operations.preview(), {
-    workspaceId: 'ws-1',
+  assert.deepEqual(await operations.preview({}, DEFAULT_CONTEXT), {
+    workspaceId: 'ws-default',
     state: 'running',
     previewUrl: 'https://preview/4646',
     provider: 'stub',
   });
 
-  assert.deepEqual(await operations.preview({ port: 9999 }), {
-    workspaceId: 'ws-1',
+  assert.deepEqual(await operations.preview({ port: 9999 }, DEFAULT_CONTEXT), {
+    workspaceId: 'ws-default',
     state: 'running',
     previewUrl: 'https://preview/9999',
     provider: 'stub',
   });
 
   assert.deepEqual(calls, [
-    ['runCommand', 'echo hi'],
-    ['runApp'],
-    ['getPreview', 4646],
-    ['getPreview', 9999],
+    ['runCommand', 'default', 'echo hi'],
+    ['runApp', 'default'],
+    ['getPreview', 'default', 4646],
+    ['getPreview', 'default', 9999],
   ]);
 });

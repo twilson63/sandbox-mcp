@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 
 import { DaytonaSandboxProvider } from '../dist/sandbox/daytonaProvider.js';
 
+const DEFAULT_CONTEXT = { tenantId: 'default', sandboxName: 'default' };
+const BILL_CONTEXT = { tenantId: 'bill', sandboxName: 'default' };
+const CRM_CONTEXT = { tenantId: 'default', sandboxName: 'crm-prototype' };
+
 function createFakeSandbox() {
   const calls = [];
   const uploads = [];
@@ -90,7 +94,7 @@ function createProvider({ env, sandboxOverrides, createImpl, getImpl } = {}) {
 test('getStatus reports not_started before start', async () => {
   const { provider } = createProvider();
 
-  assert.deepEqual(await provider.getStatus(), {
+  assert.deepEqual(await provider.getStatus(DEFAULT_CONTEXT), {
     workspaceId: null,
     state: 'not_started',
     previewUrl: null,
@@ -101,7 +105,7 @@ test('getStatus reports not_started before start', async () => {
 test('start returns error when DAYTONA_API_KEY is missing', async () => {
   const { provider } = createProvider({ env: {} });
 
-  assert.deepEqual(await provider.start(), {
+  assert.deepEqual(await provider.start(DEFAULT_CONTEXT), {
     workspaceId: null,
     state: 'error',
     previewUrl: null,
@@ -113,8 +117,8 @@ test('start returns error when DAYTONA_API_KEY is missing', async () => {
 test('start creates sandbox once and reports running status', async () => {
   const { provider } = createProvider();
 
-  const first = await provider.start();
-  const second = await provider.start();
+  const first = await provider.start(DEFAULT_CONTEXT);
+  const second = await provider.start(DEFAULT_CONTEXT);
 
   assert.deepEqual(first, {
     workspaceId: 'sbx-123',
@@ -126,14 +130,68 @@ test('start creates sandbox once and reports running status', async () => {
   assert.deepEqual(second, first);
 });
 
+test('phase 2 groundwork stores different sandbox ids per tenant in memory and on disk', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
+  let counter = 0;
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir },
+    createImpl: async (_input, sandbox) => ({ ...sandbox, id: `sbx-${++counter}` }),
+  });
+
+  const tom = await provider.start(DEFAULT_CONTEXT);
+  const bill = await provider.start(BILL_CONTEXT);
+
+  assert.equal(tom.workspaceId, 'sbx-1');
+  assert.equal(bill.workspaceId, 'sbx-2');
+  assert.notEqual(tom.workspaceId, bill.workspaceId);
+  assert.deepEqual(JSON.parse(readFileSync(join(stateDir, 'sandbox-state.json'), 'utf8')), {
+    version: 2,
+    tenants: {
+      default: { sandboxes: { default: { sandboxId: 'sbx-1' } } },
+      bill: { sandboxes: { default: { sandboxId: 'sbx-2' } } },
+    },
+  });
+});
+
+test('one tenant can manage multiple named sandboxes in provider state', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
+  let counter = 0;
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir },
+    createImpl: async (_input, sandbox) => ({ ...sandbox, id: `sbx-${++counter}` }),
+  });
+
+  const defaultStatus = await provider.start(DEFAULT_CONTEXT);
+  const crmStatus = await provider.start(CRM_CONTEXT);
+
+  assert.equal(defaultStatus.workspaceId, 'sbx-1');
+  assert.equal(crmStatus.workspaceId, 'sbx-2');
+  assert.deepEqual(JSON.parse(readFileSync(join(stateDir, 'sandbox-state.json'), 'utf8')), {
+    version: 2,
+    tenants: {
+      default: {
+        sandboxes: {
+          default: { sandboxId: 'sbx-1' },
+          'crm-prototype': { sandboxId: 'sbx-2' },
+        },
+      },
+    },
+  });
+});
+
 test('provider persists sandbox id when SANDBOX_STATE_DIR is configured', async () => {
   const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
   const stateFile = join(stateDir, 'sandbox-state.json');
   const { provider } = createProvider({ env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir } });
 
-  await provider.start();
+  await provider.start(DEFAULT_CONTEXT);
 
-  assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')), { sandboxId: 'sbx-123' });
+  assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')), {
+    version: 2,
+    tenants: {
+      default: { sandboxes: { default: { sandboxId: 'sbx-123' } } },
+    },
+  });
 });
 
 test('provider restores sandbox id from persisted state file', async () => {
@@ -149,34 +207,46 @@ test('provider restores sandbox id from persisted state file', async () => {
     },
   });
 
-  assert.deepEqual(await provider.getStatus(), {
+  assert.deepEqual(await provider.getStatus(DEFAULT_CONTEXT), {
     workspaceId: 'sbx-restored',
     state: 'running',
     previewUrl: null,
     provider: 'daytona',
   });
 
-  assert.deepEqual(await provider.listFiles('app'), ['app/index.js', 'app/package.json']);
+  assert.deepEqual(await provider.listFiles(DEFAULT_CONTEXT, 'app'), ['app/index.js', 'app/package.json']);
 });
 
-test('reset clears cached and persisted sandbox state', async () => {
+test('reset clears only the targeted tenant state', async () => {
   const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
-  const stateFile = join(stateDir, 'sandbox-state.json');
-  const { provider } = createProvider({ env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir } });
+  let counter = 0;
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir },
+    createImpl: async (_input, sandbox) => ({ ...sandbox, id: `sbx-${++counter}` }),
+  });
 
-  await provider.start();
-  assert.equal(await provider.readFile('app/index.js'), 'content:app/index.js');
-  assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')), { sandboxId: 'sbx-123' });
+  await provider.start(DEFAULT_CONTEXT);
+  await provider.start(BILL_CONTEXT);
 
-  assert.deepEqual(await provider.reset(), {
+  assert.deepEqual(await provider.reset(DEFAULT_CONTEXT), {
     workspaceId: null,
     state: 'not_started',
     previewUrl: null,
     provider: 'daytona',
   });
 
-  assert.equal(provider['sandboxId'], null);
-  assert.equal(existsSync(stateFile), false);
+  assert.deepEqual(await provider.getStatus(BILL_CONTEXT), {
+    workspaceId: 'sbx-2',
+    state: 'running',
+    previewUrl: null,
+    provider: 'daytona',
+  });
+  assert.deepEqual(JSON.parse(readFileSync(join(stateDir, 'sandbox-state.json'), 'utf8')), {
+    version: 2,
+    tenants: {
+      bill: { sandboxes: { default: { sandboxId: 'sbx-2' } } },
+    },
+  });
 });
 
 test('provider auto-recovers from stale persisted sandbox auth failures', async () => {
@@ -201,9 +271,14 @@ test('provider auto-recovers from stale persisted sandbox auth failures', async 
     },
   });
 
-  assert.deepEqual(await provider.listFiles('app'), ['app/index.js', 'app/package.json']);
-  assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')), { sandboxId: 'sbx-123' });
-  assert.deepEqual(await provider.getStatus(), {
+  assert.deepEqual(await provider.listFiles(DEFAULT_CONTEXT, 'app'), ['app/index.js', 'app/package.json']);
+  assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')), {
+    version: 2,
+    tenants: {
+      default: { sandboxes: { default: { sandboxId: 'sbx-123' } } },
+    },
+  });
+  assert.deepEqual(await provider.getStatus(DEFAULT_CONTEXT), {
     workspaceId: 'sbx-123',
     state: 'running',
     previewUrl: null,
@@ -213,13 +288,13 @@ test('provider auto-recovers from stale persisted sandbox auth failures', async 
 
 test('file and command helpers use the sandbox', async () => {
   const { provider, calls, uploads, folders } = createProvider();
-  await provider.start();
+  await provider.start(DEFAULT_CONTEXT);
 
-  assert.deepEqual(await provider.listFiles('app'), ['app/index.js', 'app/package.json']);
-  assert.equal(await provider.readFile('app/index.js'), 'content:app/index.js');
+  assert.deepEqual(await provider.listFiles(DEFAULT_CONTEXT, 'app'), ['app/index.js', 'app/package.json']);
+  assert.equal(await provider.readFile(DEFAULT_CONTEXT, 'app/index.js'), 'content:app/index.js');
 
-  await provider.writeFile('app/index.js', 'console.log(1)');
-  assert.deepEqual(await provider.runCommand('echo hi'), {
+  await provider.writeFile(DEFAULT_CONTEXT, 'app/index.js', 'console.log(1)');
+  assert.deepEqual(await provider.runCommand(DEFAULT_CONTEXT, 'echo hi'), {
     exitCode: 0,
     stdout: 'hi\n',
     stderr: '',
@@ -234,9 +309,9 @@ test('file and command helpers use the sandbox', async () => {
 
 test('runApp waits for port and returns signed preview when available', async () => {
   const { provider, calls } = createProvider();
-  await provider.start();
+  await provider.start(DEFAULT_CONTEXT);
 
-  assert.deepEqual(await provider.runApp(), {
+  assert.deepEqual(await provider.runApp(DEFAULT_CONTEXT), {
     workspaceId: 'sbx-123',
     state: 'running',
     previewUrl: 'https://signed-preview/4646',
@@ -251,9 +326,9 @@ test('runApp waits for port and returns signed preview when available', async ()
 test('getPreview falls back to unsigned preview when signed preview is unavailable', async () => {
   const { provider, calls, sandbox } = createProvider();
   delete sandbox.getSignedPreviewUrl;
-  await provider.start();
+  await provider.start(DEFAULT_CONTEXT);
 
-  assert.deepEqual(await provider.getPreview(8080), {
+  assert.deepEqual(await provider.getPreview(DEFAULT_CONTEXT, 8080), {
     workspaceId: 'sbx-123',
     state: 'running',
     previewUrl: 'https://preview/8080',

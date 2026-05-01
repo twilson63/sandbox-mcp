@@ -98,7 +98,7 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
       }
     };
 
-    const server = createMcpServer(options.operations);
+    const server = createMcpServer(options.operations, { tenantId: auth.apiKey.name, sandboxName: 'default' });
     await server.connect(transport);
     await transport.handleRequest(request, response, body);
   };
