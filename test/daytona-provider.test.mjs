@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 import { DaytonaSandboxProvider } from '../dist/sandbox/daytonaProvider.js';
 
@@ -117,6 +120,39 @@ test('start creates sandbox once and reports running status', async () => {
   });
 
   assert.deepEqual(second, first);
+});
+
+test('provider persists sandbox id when SANDBOX_STATE_DIR is configured', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
+  const stateFile = join(stateDir, 'sandbox-state.json');
+  const { provider } = createProvider({ env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir } });
+
+  await provider.start();
+
+  assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')), { sandboxId: 'sbx-123' });
+});
+
+test('provider restores sandbox id from persisted state file', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
+  const stateFile = join(stateDir, 'sandbox-state.json');
+  writeFileSync(stateFile, JSON.stringify({ sandboxId: 'sbx-restored' }));
+
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir },
+    getImpl: async (id, sandbox) => {
+      assert.equal(id, 'sbx-restored');
+      return sandbox;
+    },
+  });
+
+  assert.deepEqual(await provider.getStatus(), {
+    workspaceId: 'sbx-restored',
+    state: 'running',
+    previewUrl: null,
+    provider: 'daytona',
+  });
+
+  assert.deepEqual(await provider.listFiles('app'), ['app/index.js', 'app/package.json']);
 });
 
 test('file and command helpers use the sandbox', async () => {

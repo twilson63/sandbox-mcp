@@ -1,4 +1,5 @@
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 
 import { Daytona } from '@daytona/sdk';
 
@@ -43,16 +44,20 @@ type DaytonaSandboxProviderOptions = {
 };
 
 const DEFAULT_APP_PORT = 4646;
+const DEFAULT_STATE_FILENAME = 'sandbox-state.json';
 
 export class DaytonaSandboxProvider implements SandboxProvider {
   private sandboxId: string | null = null;
   private sandbox: DaytonaSandbox | null = null;
   private readonly clientFactory?: () => Promise<DaytonaClient>;
   private readonly env: Record<string, string | undefined>;
+  private readonly stateFilePath: string | null;
 
   constructor(options: DaytonaSandboxProviderOptions = {}) {
     this.clientFactory = options.clientFactory;
     this.env = options.env ?? process.env;
+    this.stateFilePath = this.resolveStateFilePath();
+    this.sandboxId = this.loadPersistedSandboxId();
   }
 
   async getStatus(): Promise<SandboxStatus> {
@@ -85,6 +90,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       const sandbox = await client.create({ language: 'typescript' });
       this.sandbox = sandbox;
       this.sandboxId = sandbox.id ?? null;
+      this.persistSandboxState();
 
       if (!this.sandboxId) {
         return {
@@ -214,6 +220,39 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     });
 
     return daytona as unknown as DaytonaClient;
+  }
+
+  private resolveStateFilePath(): string | null {
+    const explicitFile = this.env.SANDBOX_STATE_FILE?.trim();
+    if (explicitFile) {
+      return resolve(explicitFile);
+    }
+
+    const stateDir = this.env.SANDBOX_STATE_DIR?.trim();
+    if (stateDir) {
+      return resolve(stateDir, DEFAULT_STATE_FILENAME);
+    }
+
+    return null;
+  }
+
+  private loadPersistedSandboxId(): string | null {
+    if (!this.stateFilePath || !existsSync(this.stateFilePath)) return null;
+
+    try {
+      const raw = readFileSync(this.stateFilePath, 'utf8');
+      const parsed = JSON.parse(raw) as { sandboxId?: unknown };
+      return typeof parsed.sandboxId === 'string' && parsed.sandboxId ? parsed.sandboxId : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private persistSandboxState(): void {
+    if (!this.stateFilePath || !this.sandboxId) return;
+
+    mkdirSync(dirname(this.stateFilePath), { recursive: true });
+    writeFileSync(this.stateFilePath, JSON.stringify({ sandboxId: this.sandboxId }, null, 2));
   }
 
   private async waitForHttpPort(sandbox: DaytonaSandbox, port: number, timeoutSeconds: number): Promise<void> {

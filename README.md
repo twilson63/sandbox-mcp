@@ -253,6 +253,7 @@ Notes:
 - `PORT` is used by the hosted HTTP server and defaults to `3000`
 - `SANDBOX_API_KEYS` is the simplest option for now
 - `SANDBOX_API_KEYS_JSON` is better if you want named keys and future per-key scopes
+- `SANDBOX_STATE_DIR` enables persistence of the current Daytona sandbox id across restarts
 - if no sandbox API keys are configured yet, the server still starts and `/health` returns `200`, but protected sandbox routes return `503` until configuration is completed
 
 ## Local development
@@ -363,6 +364,24 @@ An external agent can use this server to:
 - `npm start` — run compiled stdio MCP server
 - `npm run start:http` — run compiled authenticated HTTP server
 - `./scripts/deploy-scout.sh [git-ref]` — package a committed git ref and deploy it to scoutos.live
+
+## Render deployment
+
+A `render.yaml` blueprint is included for Render.
+
+It configures:
+- Docker deploys from this repo
+- `/health` as the service health check
+- a persistent disk mounted at `/var/data`
+- `SANDBOX_STATE_DIR=/var/data` so the current Daytona sandbox id survives restarts/redeploys
+
+Set these Render environment variables before deploy:
+- `DAYTONA_API_KEY`
+- `DAYTONA_API_URL` (default in blueprint: `https://app.daytona.io/api`)
+- `DAYTONA_TARGET` (default in blueprint: `us`)
+- either `SANDBOX_API_KEYS` or `SANDBOX_API_KEYS_JSON`
+
+Note: this service only persists its own lightweight sandbox state metadata. The actual workspace/files remain in Daytona, not on the Render disk.
 
 ## Scout deploy bootstrap
 

@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: sandbox-mcp
+    runtime: docker
+    plan: starter
+    autoDeploy: true
+    healthCheckPath: /health
+    dockerContext: .
+    dockerfilePath: ./Dockerfile
+    disk:
+      name: sandbox-mcp-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SANDBOX_STATE_DIR
+        value: /var/data
+      - key: DAYTONA_API_KEY
+        sync: false
+      - key: DAYTONA_API_URL
+        value: https://app.daytona.io/api
+      - key: DAYTONA_TARGET
+        value: us
+      - key: SANDBOX_API_KEYS
+        sync: false
+      - key: SANDBOX_API_KEYS_JSON
+        sync: false
