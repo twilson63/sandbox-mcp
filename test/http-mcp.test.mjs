@@ -14,6 +14,9 @@ function createOperations() {
     async status() {
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
     },
+    async reset() {
+      return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
+    },
     async listFiles(input = {}) {
       return { path: input.path ?? '.', files: ['app/index.js'] };
     },
@@ -65,6 +68,7 @@ test('HTTP MCP endpoint supports authenticated tool listing and calls', async (t
 
   const tools = await client.listTools();
   assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_status'));
+  assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_reset'));
 
   const result = await client.callTool({ name: 'sandbox_status', arguments: {} });
   assert.equal(result.content.length, 1);

@@ -11,6 +11,9 @@ function createOperations() {
     async status() {
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
     },
+    async reset() {
+      return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
+    },
     async listFiles(input = {}) {
       return { path: input.path ?? '.', files: ['app/index.js'] };
     },
@@ -107,6 +110,24 @@ test('protected endpoint works with valid bearer auth', async (t) => {
 
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('x-authenticated-client'), 'test-client');
+  assert.deepEqual(await response.json(), {
+    workspaceId: null,
+    state: 'not_started',
+    previewUrl: null,
+    provider: 'test',
+  });
+});
+
+test('reset endpoint works with valid bearer auth', async (t) => {
+  const { server, baseUrl } = await startServer();
+  t.after(() => server.close());
+
+  const response = await fetch(`${baseUrl}/sandbox/reset`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer secret' },
+  });
+
+  assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
     workspaceId: null,
     state: 'not_started',

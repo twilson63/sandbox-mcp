@@ -17,6 +17,10 @@ export function createMcpServer(operations: SandboxOperations) {
     textResult(await operations.status()),
   );
 
+  server.tool('sandbox_reset', 'Clear cached sandbox state so the next start creates or re-resolves a fresh sandbox.', async () =>
+    textResult(await operations.reset()),
+  );
+
   server.tool(
     'sandbox_list_files',
     'List files in the sandbox at a path. Defaults to the workspace root.',

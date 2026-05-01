@@ -22,6 +22,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
     'GET /health': async () => ({ ok: true, configured: isConfigured, auth: { apiKeysConfigured: apiKeys.length } }),
     'GET /sandbox/status': async () => await operations.status(),
     'POST /sandbox/start': async () => await operations.start(),
+    'POST /sandbox/reset': async () => await operations.reset(),
     'POST /sandbox/list-files': async (body) => await operations.listFiles(body ?? {}),
     'POST /sandbox/read-file': async (body) => await operations.readFile({ path: requireString(body, 'path') }),
     'POST /sandbox/write-file': async (body) =>

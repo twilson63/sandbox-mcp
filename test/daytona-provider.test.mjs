@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -42,6 +42,10 @@ function createFakeSandbox() {
 
         if (command === 'echo hi') {
           return { exitCode: 0, result: 'ok', artifacts: { stdout: 'hi\n' } };
+        }
+
+        if (command === 'pwd') {
+          return { exitCode: 0, result: '/workspace' };
         }
 
         return { exitCode: 1, result: 'unexpected command' };
@@ -153,6 +157,58 @@ test('provider restores sandbox id from persisted state file', async () => {
   });
 
   assert.deepEqual(await provider.listFiles('app'), ['app/index.js', 'app/package.json']);
+});
+
+test('reset clears cached and persisted sandbox state', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
+  const stateFile = join(stateDir, 'sandbox-state.json');
+  const { provider } = createProvider({ env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir } });
+
+  await provider.start();
+  assert.equal(await provider.readFile('app/index.js'), 'content:app/index.js');
+  assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')), { sandboxId: 'sbx-123' });
+
+  assert.deepEqual(await provider.reset(), {
+    workspaceId: null,
+    state: 'not_started',
+    previewUrl: null,
+    provider: 'daytona',
+  });
+
+  assert.equal(provider['sandboxId'], null);
+  assert.equal(existsSync(stateFile), false);
+});
+
+test('provider auto-recovers from stale persisted sandbox auth failures', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
+  const stateFile = join(stateDir, 'sandbox-state.json');
+  writeFileSync(stateFile, JSON.stringify({ sandboxId: 'sbx-stale' }));
+
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir },
+    getImpl: async (id, sandbox) => {
+      if (id === 'sbx-stale') {
+        return {
+          ...sandbox,
+          process: {
+            async executeCommand() {
+              return { exitCode: 1, result: 'unauthorized: authentication failed: Bearer token is invalid' };
+            },
+          },
+        };
+      }
+      return sandbox;
+    },
+  });
+
+  assert.deepEqual(await provider.listFiles('app'), ['app/index.js', 'app/package.json']);
+  assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')), { sandboxId: 'sbx-123' });
+  assert.deepEqual(await provider.getStatus(), {
+    workspaceId: 'sbx-123',
+    state: 'running',
+    previewUrl: null,
+    provider: 'daytona',
+  });
 });
 
 test('file and command helpers use the sandbox', async () => {

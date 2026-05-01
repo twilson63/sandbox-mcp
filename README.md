@@ -90,6 +90,11 @@ Return the current sandbox status.
 ### `POST /sandbox/start`
 Start or reuse the configured sandbox.
 
+If the persisted Daytona sandbox reference is stale, archived, or no longer authorized, the service now clears that cached state and creates a fresh sandbox automatically.
+
+### `POST /sandbox/reset`
+Clear cached sandbox state. The next `sandbox/start` will create or re-resolve a fresh Daytona sandbox.
+
 ### `POST /sandbox/list-files`
 ```json
 {
@@ -142,6 +147,11 @@ Start or reuse the configured Daytona sandbox.
 
 ### `sandbox_status`
 Return the current sandbox status.
+
+---
+
+### `sandbox_reset`
+Clear cached sandbox state so the next start creates or re-resolves a fresh sandbox.
 
 **Input:** none
 
@@ -254,6 +264,7 @@ Notes:
 - `SANDBOX_API_KEYS` is the simplest option for now
 - `SANDBOX_API_KEYS_JSON` is better if you want named keys and future per-key scopes
 - `SANDBOX_STATE_DIR` enables persistence of the current Daytona sandbox id across restarts
+- stale persisted sandbox ids are automatically cleared when Daytona reports recoverable auth/not-found/archive errors
 - if no sandbox API keys are configured yet, the server still starts and `/health` returns `200`, but protected sandbox routes return `503` until configuration is completed
 
 ## Local development
@@ -382,6 +393,8 @@ Set these Render environment variables before deploy:
 - either `SANDBOX_API_KEYS` or `SANDBOX_API_KEYS_JSON`
 
 Note: this service only persists its own lightweight sandbox state metadata. The actual workspace/files remain in Daytona, not on the Render disk.
+
+If the persisted Daytona sandbox becomes stale because the backend workspace was archived or auth changed, the service now attempts to self-heal by clearing the cached sandbox id and creating a fresh sandbox on the next real operation.
 
 ## Scout deploy bootstrap
 

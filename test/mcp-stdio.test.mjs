@@ -42,6 +42,7 @@ test('stdio MCP server initializes, lists tools, and handles sandbox_status', as
     'sandbox_list_files',
     'sandbox_preview',
     'sandbox_read_file',
+    'sandbox_reset',
     'sandbox_run_app',
     'sandbox_run_command',
     'sandbox_start',

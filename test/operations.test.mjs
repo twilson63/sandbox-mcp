@@ -14,6 +14,10 @@ function createSandboxStub() {
       calls.push(['getStatus']);
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'stub' };
     },
+    async reset() {
+      calls.push(['reset']);
+      return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'stub' };
+    },
     async listFiles(path = '.') {
       calls.push(['listFiles', path]);
       return ['a.txt', 'b.txt'];
@@ -42,7 +46,7 @@ function createSandboxStub() {
   return { sandbox, calls };
 }
 
-test('operations delegate start and status', async () => {
+test('operations delegate start, status, and reset', async () => {
   const { sandbox, calls } = createSandboxStub();
   const operations = createSandboxOperations(sandbox);
 
@@ -60,7 +64,14 @@ test('operations delegate start and status', async () => {
     provider: 'stub',
   });
 
-  assert.deepEqual(calls, [['start'], ['getStatus']]);
+  assert.deepEqual(await operations.reset(), {
+    workspaceId: null,
+    state: 'not_started',
+    previewUrl: null,
+    provider: 'stub',
+  });
+
+  assert.deepEqual(calls, [['start'], ['getStatus'], ['reset']]);
 });
 
 test('operations normalize listFiles/readFile/writeFile payloads', async () => {

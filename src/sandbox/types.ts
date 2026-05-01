@@ -13,6 +13,7 @@ import type { CommandResult } from './command.js';
 export interface SandboxProvider {
   getStatus(): Promise<SandboxStatus>;
   start(): Promise<SandboxStatus>;
+  reset(): Promise<SandboxStatus>;
   listFiles(path?: string): Promise<string[]>;
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;

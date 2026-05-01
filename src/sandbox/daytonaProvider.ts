@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 import { Daytona } from '@daytona/sdk';
@@ -71,7 +71,22 @@ export class DaytonaSandboxProvider implements SandboxProvider {
 
   async start(): Promise<SandboxStatus> {
     if (this.sandboxId) {
-      return this.getStatus();
+      try {
+        await this.ensureSandboxUsable();
+        return this.getStatus();
+      } catch (error) {
+        if (!this.isRecoverableSandboxError(error)) {
+          return {
+            workspaceId: this.sandboxId,
+            state: 'error',
+            previewUrl: null,
+            provider: 'daytona',
+            error: error instanceof Error ? error.message : 'Unknown Daytona error',
+          };
+        }
+
+        this.clearSandboxState();
+      }
     }
 
     const apiKey = this.env.DAYTONA_API_KEY;
@@ -115,86 +130,103 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   }
 
   async listFiles(path = '.'): Promise<string[]> {
-    const sandbox = await this.requireSandbox();
-    const result = await sandbox.process.executeCommand(
-      `find ${this.escapeShellArg(path)} -type f | sort`,
-      undefined,
-      undefined,
-      30,
-    );
+    return await this.withSandboxRecovery(async () => {
+      const sandbox = await this.requireSandbox();
+      const result = await sandbox.process.executeCommand(
+        `find ${this.escapeShellArg(path)} -type f | sort`,
+        undefined,
+        undefined,
+        30,
+      );
 
-    if (result.exitCode !== 0) {
-      throw new Error(result.result || `Failed to list files for ${path}`);
-    }
+      if (result.exitCode !== 0) {
+        throw new Error(result.result || `Failed to list files for ${path}`);
+      }
 
-    return result.result
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean);
+      return result.result
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+    });
   }
 
   async readFile(path: string): Promise<string> {
-    const sandbox = await this.requireSandbox();
-    const content = await sandbox.fs.downloadFile(path, 30);
-    return content.toString('utf8');
+    return await this.withSandboxRecovery(async () => {
+      const sandbox = await this.requireSandbox();
+      const content = await sandbox.fs.downloadFile(path, 30);
+      return content.toString('utf8');
+    });
   }
 
   async writeFile(path: string, content: string): Promise<void> {
-    const sandbox = await this.requireSandbox();
-    const parent = dirname(path);
-    if (parent && parent !== '.') {
-      await sandbox.fs.createFolder(parent, '755');
-    }
-    await sandbox.fs.uploadFile(Buffer.from(content, 'utf8'), path, 30);
+    await this.withSandboxRecovery(async () => {
+      const sandbox = await this.requireSandbox();
+      const parent = dirname(path);
+      if (parent && parent !== '.') {
+        await sandbox.fs.createFolder(parent, '755');
+      }
+      await sandbox.fs.uploadFile(Buffer.from(content, 'utf8'), path, 30);
+    });
   }
 
   async runCommand(command: string): Promise<CommandResult> {
-    const sandbox = await this.requireSandbox();
-    const result = await sandbox.process.executeCommand(command, undefined, undefined, 60);
+    return await this.withSandboxRecovery(async () => {
+      const sandbox = await this.requireSandbox();
+      const result = await sandbox.process.executeCommand(command, undefined, undefined, 60);
 
-    return {
-      exitCode: result.exitCode,
-      stdout: result.artifacts?.stdout ?? result.result ?? '',
-      stderr: result.exitCode === 0 ? '' : result.result ?? 'Command failed',
-    };
+      return {
+        exitCode: result.exitCode,
+        stdout: result.artifacts?.stdout ?? result.result ?? '',
+        stderr: result.exitCode === 0 ? '' : result.result ?? 'Command failed',
+      };
+    });
   }
 
   async runApp(): Promise<SandboxStatus> {
-    const sandbox = await this.requireSandbox();
+    return await this.withSandboxRecovery(async () => {
+      const sandbox = await this.requireSandbox();
 
-    const startResult = await sandbox.process.executeCommand(
-      `cd app && (nohup env PORT=${DEFAULT_APP_PORT} npm start > /tmp/app.log 2>&1 &) && echo started`,
-      undefined,
-      undefined,
-      30,
-    );
+      const startResult = await sandbox.process.executeCommand(
+        `cd app && (nohup env PORT=${DEFAULT_APP_PORT} npm start > /tmp/app.log 2>&1 &) && echo started`,
+        undefined,
+        undefined,
+        30,
+      );
 
-    if (startResult.exitCode !== 0) {
-      return {
-        workspaceId: this.sandboxId,
-        state: 'error',
-        previewUrl: null,
-        provider: 'daytona',
-        error: startResult.result || 'Failed to start app',
-      };
-    }
+      if (startResult.exitCode !== 0) {
+        return {
+          workspaceId: this.sandboxId,
+          state: 'error',
+          previewUrl: null,
+          provider: 'daytona',
+          error: startResult.result || 'Failed to start app',
+        };
+      }
 
-    await this.waitForHttpPort(sandbox, DEFAULT_APP_PORT, 60);
-    return this.getPreview(DEFAULT_APP_PORT);
+      await this.waitForHttpPort(sandbox, DEFAULT_APP_PORT, 60);
+      return this.getPreview(DEFAULT_APP_PORT);
+    });
   }
 
   async getPreview(port = DEFAULT_APP_PORT): Promise<SandboxStatus> {
-    const sandbox = await this.requireSandbox();
-    const preview = sandbox.getSignedPreviewUrl
-      ? await sandbox.getSignedPreviewUrl(port, 60 * 60)
-      : await sandbox.getPreviewLink(port);
+    return await this.withSandboxRecovery(async () => {
+      const sandbox = await this.requireSandbox();
+      const preview = sandbox.getSignedPreviewUrl
+        ? await sandbox.getSignedPreviewUrl(port, 60 * 60)
+        : await sandbox.getPreviewLink(port);
 
-    return {
-      workspaceId: this.sandboxId,
-      state: 'running',
-      previewUrl: preview.url,
-      provider: 'daytona',
-    };
+      return {
+        workspaceId: this.sandboxId,
+        state: 'running',
+        previewUrl: preview.url,
+        provider: 'daytona',
+      };
+    });
+  }
+
+  async reset(): Promise<SandboxStatus> {
+    this.clearSandboxState();
+    return await this.getStatus();
   }
 
   private async requireSandbox(): Promise<DaytonaSandbox> {
@@ -220,6 +252,55 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     });
 
     return daytona as unknown as DaytonaClient;
+  }
+
+  private async ensureSandboxUsable(): Promise<void> {
+    const sandbox = await this.requireSandbox();
+    const result = await sandbox.process.executeCommand('pwd', undefined, undefined, 10);
+    if (result.exitCode !== 0) {
+      throw new Error(result.result || 'Sandbox is not usable');
+    }
+  }
+
+  private async withSandboxRecovery<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (!this.sandboxId || !this.isRecoverableSandboxError(error)) {
+        throw error;
+      }
+
+      this.clearSandboxState();
+      const restarted = await this.start();
+      if (restarted.state === 'error') {
+        throw new Error(restarted.error || 'Failed to recover sandbox');
+      }
+
+      return await operation();
+    }
+  }
+
+  private isRecoverableSandboxError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    const normalized = message.toLowerCase();
+    return [
+      'unauthorized',
+      'authentication failed',
+      'bearer token is invalid',
+      'not found',
+      'archived',
+      'does not exist',
+      'invalid workspace',
+      'sandbox not found',
+    ].some((fragment) => normalized.includes(fragment));
+  }
+
+  private clearSandboxState(): void {
+    this.sandbox = null;
+    this.sandboxId = null;
+    if (this.stateFilePath && existsSync(this.stateFilePath)) {
+      rmSync(this.stateFilePath, { force: true });
+    }
   }
 
   private resolveStateFilePath(): string | null {

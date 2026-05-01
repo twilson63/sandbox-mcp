@@ -10,6 +10,10 @@ export function createSandboxOperations(sandbox: SandboxProvider) {
       return await sandbox.getStatus();
     },
 
+    async reset() {
+      return await sandbox.reset();
+    },
+
     async listFiles(input: { path?: string } = {}) {
       const path = input.path ?? '.';
       return {

@@ -34,6 +34,11 @@ if (!health.body || health.body.ok !== true) {
   fail('Health payload did not report ok=true');
 }
 
+const authHeaders = {
+  Authorization: `Bearer ${bearerToken}`,
+  'Content-Type': 'application/json',
+};
+
 const sandboxStatus = await fetchJson(`${baseUrl}/sandbox/status`, {
   headers: { Authorization: `Bearer ${bearerToken}` },
 });
@@ -44,6 +49,34 @@ if (sandboxStatus.status !== 200) {
 
 if (!sandboxStatus.body || typeof sandboxStatus.body.provider !== 'string') {
   fail('Sandbox status response was missing expected fields');
+}
+
+const listFiles = await fetchJson(`${baseUrl}/sandbox/list-files`, {
+  method: 'POST',
+  headers: authHeaders,
+  body: JSON.stringify({ path: '.' }),
+});
+console.log('POST /sandbox/list-files ->', listFiles.status, JSON.stringify(listFiles.body));
+if (listFiles.status !== 200) {
+  fail('Sandbox file listing failed');
+}
+
+if (!listFiles.body || !Array.isArray(listFiles.body.files)) {
+  fail('Sandbox file listing response was missing files array');
+}
+
+const runCommand = await fetchJson(`${baseUrl}/sandbox/run-command`, {
+  method: 'POST',
+  headers: authHeaders,
+  body: JSON.stringify({ command: 'pwd' }),
+});
+console.log('POST /sandbox/run-command ->', runCommand.status, JSON.stringify(runCommand.body));
+if (runCommand.status !== 200) {
+  fail('Sandbox command execution failed');
+}
+
+if (!runCommand.body || typeof runCommand.body.exitCode !== 'number') {
+  fail('Sandbox command response was missing exitCode');
 }
 
 console.log('Smoke test passed.');
