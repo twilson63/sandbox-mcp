@@ -43,9 +43,27 @@ Notes:
 - if multiple humans share one API key, they will share the same tenant namespace
 - hosted deployments should prefer `SANDBOX_API_KEYS_JSON` over CSV keys for stable tenant naming
 
+## Current status
+
+Completed:
+- tenant-aware hosted HTTP routing
+- tenant-aware hosted HTTP MCP routing
+- named sandbox selection per tenant
+- persisted state upgraded to version 2 tenant+sandbox shape
+- backward compatibility for legacy singleton and version 1 tenant-only state
+- reset and stale-sandbox recovery scoped to tenant + sandbox
+- tests covering HTTP, HTTP MCP, provider persistence, and isolation
+
+Still worth improving:
+- per-tenant+sandbox concurrency locking around lifecycle operations
+- future policy enforcement for API key scopes
+- additional hosted smoke coverage against live deployments
+
 ## Phases
 
 ### Phase 1 — tenant-aware state model
+
+Status: complete
 
 Replace the singleton sandbox state with a tenant-aware state map.
 
@@ -75,6 +93,8 @@ Success criteria:
 
 ### Phase 2 — tenant context through operations
 
+Status: complete
+
 Thread tenant identity through all sandbox operations.
 
 Examples:
@@ -89,6 +109,8 @@ Success criteria:
 - no operation accidentally uses global singleton state
 
 ### Phase 3 — multi-sandbox per tenant
+
+Status: complete
 
 Allow one authenticated tenant identity to manage multiple named sandboxes.
 
@@ -121,6 +143,8 @@ Success criteria:
 
 ### Phase 4 — HTTP tenant scoping
 
+Status: complete
+
 Use authenticated API key identity to scope all HTTP endpoints.
 
 Success criteria:
@@ -128,6 +152,8 @@ Success criteria:
 - reset/status/start only affect the caller tenant
 
 ### Phase 5 — MCP tenant scoping
+
+Status: complete
 
 Bind authenticated tenant identity to MCP sessions.
 
@@ -137,6 +163,8 @@ Success criteria:
 
 ### Phase 6 — tenant-scoped recovery and reset
 
+Status: complete
+
 Keep reset and stale-sandbox recovery scoped per tenant.
 
 Success criteria:
@@ -145,6 +173,8 @@ Success criteria:
 
 ### Phase 7 — concurrency and locking
 
+Status: next recommended phase
+
 Add per-tenant lifecycle protection and safe state-file writes.
 
 Success criteria:
@@ -152,6 +182,8 @@ Success criteria:
 - multi-tenant state writes remain valid
 
 ### Phase 8 — docs and hosted guidance
+
+Status: in progress / mostly complete
 
 Document the tenant model, JSON key preference, and persistence model.
 

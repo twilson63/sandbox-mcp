@@ -15,6 +15,7 @@ Both entrypoints expose the same core operations:
 
 - `sandbox_start`
 - `sandbox_status`
+- `sandbox_reset`
 - `sandbox_list_files`
 - `sandbox_read_file`
 - `sandbox_write_file`
@@ -57,6 +58,8 @@ Authorization: Bearer <api_key>
 ```
 
 API keys are configured via environment variables for now.
+
+For a compact hosted reference, see [`API_REFERENCE.md`](./API_REFERENCE.md).
 
 ## HTTP API reference
 
@@ -170,7 +173,15 @@ Start the app in `app/` and return status with `previewUrl`.
 ### `sandbox_start`
 Start or reuse the configured Daytona sandbox.
 
-**Input:** none
+**Input:**
+```json
+{
+  "sandbox": "crm-prototype"
+}
+```
+
+**Notes:**
+- defaults to `default` when omitted
 
 **Output:** sandbox status JSON
 
@@ -200,7 +211,8 @@ Input may include:
 }
 ```
 
-**Input:** none
+**Notes:**
+- defaults to `default` when omitted
 
 **Output:** sandbox status JSON
 
@@ -212,12 +224,14 @@ List files in the sandbox at a path.
 **Input:**
 ```json
 {
+  "sandbox": "crm-prototype",
   "path": "."
 }
 ```
 
 **Notes:**
-- defaults to `.` when omitted
+- `sandbox` defaults to `default` when omitted
+- `path` defaults to `.` when omitted
 
 ---
 
@@ -227,6 +241,7 @@ Read a file from the sandbox.
 **Input:**
 ```json
 {
+  "sandbox": "crm-prototype",
   "path": "app/index.js"
 }
 ```
@@ -239,6 +254,7 @@ Write a file into the sandbox.
 **Input:**
 ```json
 {
+  "sandbox": "crm-prototype",
   "path": "app/index.js",
   "content": "console.log('hello')"
 }
@@ -252,6 +268,7 @@ Run a shell command inside the sandbox.
 **Input:**
 ```json
 {
+  "sandbox": "crm-prototype",
   "command": "cd app && npm install"
 }
 ```
@@ -266,7 +283,15 @@ Run a shell command inside the sandbox.
 ### `sandbox_run_app`
 Start the app in `app/` by running `npm start` with `PORT=4646`, wait for port `4646`, and return a preview URL.
 
-**Input:** none
+**Input:**
+```json
+{
+  "sandbox": "crm-prototype"
+}
+```
+
+**Notes:**
+- defaults to `default` when omitted
 
 **Output:** sandbox status with `previewUrl`
 
@@ -278,12 +303,14 @@ Return a preview URL for a running HTTP server on a port without restarting the 
 **Input:**
 ```json
 {
+  "sandbox": "crm-prototype",
   "port": 4646
 }
 ```
 
 **Notes:**
-- defaults to `4646`
+- `sandbox` defaults to `default` when omitted
+- `port` defaults to `4646`
 - useful for rendering the running app in a UI frame
 
 ## Environment variables
@@ -398,19 +425,18 @@ An external agent can use this server to:
 ## Current limitations
 
 - API key auth is env-backed only for now
-- no multi-session persistence beyond process state
 - no explicit app stop/restart tool yet
 - no built-in policy enforcement beyond the tool surface itself
-- no per-key authorization enforcement yet beyond successful authentication
+- API key scopes are configured metadata today; the service authenticates callers but does not yet enforce per-tool scope restrictions
+- concurrency locking for simultaneous lifecycle calls on the exact same tenant+sandbox pair can still be improved further
 
 ## Good next steps
 
-- add per-key scopes such as `read`, `write`, and `exec`
-- add HTTP MCP transport if Scout wants native MCP instead of JSON endpoints
+- enforce per-key scopes such as `read`, `write`, and `exec`
 - add sandbox restart / stop helpers
 - add optional file search helper
-- add better session identity / sandbox mapping
-- test directly with Scout agents and scoutos.live
+- add per-tenant+sandbox lifecycle locking to harden concurrent start/reset traffic
+- test directly with Scout agents and Render-hosted MCP clients
 
 ## Scripts
 
@@ -460,22 +486,32 @@ Set these Render environment variables before deploy:
 
 Note: this service only persists its own lightweight sandbox state metadata. The actual workspace/files remain in Daytona, not on the Render disk.
 
-The persisted state file now uses a tenant-aware structure internally:
+The persisted state file now uses a tenant+sandbox-aware structure internally:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "tenants": {
-    "tom": { "sandboxId": "sbx-123" },
-    "bill": { "sandboxId": "sbx-456" }
+    "tom": {
+      "sandboxes": {
+        "default": { "sandboxId": "sbx-123" },
+        "crm-prototype": { "sandboxId": "sbx-456" }
+      }
+    },
+    "bill": {
+      "sandboxes": {
+        "default": { "sandboxId": "sbx-789" }
+      }
+    }
   }
 }
 ```
 
-Hosted HTTP and HTTP MCP requests are now scoped by authenticated client identity:
-- one API key identity = one sandbox
-- different API key names map to different Daytona sandbox ids
-- stdio mode still uses the `default` tenant entry
+Hosted HTTP and HTTP MCP requests are now scoped by authenticated client identity plus sandbox name:
+- one API key identity = one tenant namespace
+- one tenant namespace can manage multiple named sandboxes
+- different API key names map to different tenant namespaces
+- stdio mode still uses the `default` tenant entry and `default` sandbox name
 
 If the persisted Daytona sandbox becomes stale because the backend workspace was archived or auth changed, the service now attempts to self-heal by clearing the cached sandbox id and creating a fresh sandbox on the next real operation.
 

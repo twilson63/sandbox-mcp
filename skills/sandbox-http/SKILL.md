@@ -194,11 +194,11 @@ Expected MCP tools:
 - `sandbox_status` (optional `sandbox` arg)
 - `sandbox_reset` (optional `sandbox` arg)
 - `sandbox_list_files` (optional `sandbox` arg)
-- `sandbox_read_file`
-- `sandbox_write_file`
-- `sandbox_run_command`
-- `sandbox_run_app`
-- `sandbox_preview`
+- `sandbox_read_file` (optional `sandbox` arg)
+- `sandbox_write_file` (optional `sandbox` arg)
+- `sandbox_run_command` (optional `sandbox` arg)
+- `sandbox_run_app` (optional `sandbox` arg)
+- `sandbox_preview` (optional `sandbox` arg)
 
 ## Guidance for agents
 
@@ -206,6 +206,7 @@ Expected MCP tools:
 - Use MCP if the host client already has stable MCP support.
 - Always start by checking `/health` and then calling `sandbox/start` or `sandbox/status`.
 - If you need more than one workspace under the same key, pass distinct sandbox names such as `default`, `crm-prototype`, or `landing-page`.
+- Remember that the caller chooses the sandbox name, but the server chooses the tenant identity from the bearer token; callers cannot select another tenant namespace directly.
 - Prefer `list-files` + `read-file` before overwriting files.
 - Use `run-command` for dependency installation, test runs, and diagnostics.
 - Use `run-app` followed by `preview` when a browser-previewable app is needed.
