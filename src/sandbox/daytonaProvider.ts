@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { Daytona } from '@daytona/sdk';
 
 import type { CommandResult } from './command.js';
+import { ForbiddenError } from '../server/authorization.js';
 import type { SandboxProvider, SandboxStatus, SandboxTenantContext } from './types.js';
 
 type ExecuteResponse = {
@@ -63,6 +64,7 @@ const LEGACY_DEFAULT_TENANT = 'default';
 export class DaytonaSandboxProvider implements SandboxProvider {
   private readonly sandboxIds = new Map<string, string>();
   private readonly sandboxes = new Map<string, DaytonaSandbox>();
+  private readonly nonPersistentSandboxKeys = new Set<string>();
   private readonly clientFactory?: () => Promise<DaytonaClient>;
   private readonly env: Record<string, string | undefined>;
   private readonly stateFilePath: string | null;
@@ -117,6 +119,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     }
 
     try {
+      this.enforceSandboxCreationLimits(context);
       const client = await this.getClient();
       const sandbox = await client.create({ language: 'typescript' });
       const createdSandboxId = sandbox.id ?? null;
@@ -132,9 +135,12 @@ export class DaytonaSandboxProvider implements SandboxProvider {
 
       this.sandboxes.set(key, sandbox);
       this.sandboxIds.set(key, createdSandboxId);
+      if (this.isPersistenceAllowed(context)) this.nonPersistentSandboxKeys.delete(key);
+      else this.nonPersistentSandboxKeys.add(key);
       this.persistSandboxState();
       return await this.getStatus(context);
     } catch (error) {
+      if (error instanceof ForbiddenError) throw error;
       return {
         workspaceId: null,
         state: 'error',
@@ -298,12 +304,36 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     const key = this.contextKey(context);
     this.sandboxes.delete(key);
     this.sandboxIds.delete(key);
+    this.nonPersistentSandboxKeys.delete(key);
     this.persistSandboxState();
   }
 
   private contextKey(context: SandboxTenantContext): string {
     return `${context.tenantId}:${this.sandboxName(context)}`;
   }
+
+  private enforceSandboxCreationLimits(context: SandboxTenantContext): void {
+    const maxSandboxes = context.capabilities?.maxSandboxes;
+    if (!maxSandboxes) return;
+    const currentCount = this.countTenantSandboxes(context.tenantId);
+    if (currentCount >= maxSandboxes) {
+      throw new ForbiddenError(`Forbidden: sandbox quota exceeded for tenant ${context.tenantId} (maxSandboxes=${maxSandboxes})`);
+    }
+  }
+
+  private countTenantSandboxes(tenantId: string): number {
+    let count = 0;
+    for (const key of this.sandboxIds.keys()) {
+      if (key.startsWith(`${tenantId}:`)) count += 1;
+    }
+    return count;
+  }
+
+  private isPersistenceAllowed(context: SandboxTenantContext): boolean {
+    return context.capabilities?.persistenceAllowed !== false;
+  }
+
+
 
   private sandboxName(context: SandboxTenantContext): string {
     return context.sandboxName?.trim() || DEFAULT_SANDBOX_NAME;
@@ -391,6 +421,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
 
     const tenants: PersistedState['tenants'] = {};
     for (const [key, sandboxId] of this.sandboxIds.entries()) {
+      if (this.nonPersistentSandboxKeys.has(key)) continue;
       const [tenantId, sandboxName] = key.split(':', 2);
       tenants[tenantId] ??= { sandboxes: {} };
       tenants[tenantId].sandboxes[sandboxName] = { sandboxId };

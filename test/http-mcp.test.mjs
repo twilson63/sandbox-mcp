@@ -80,3 +80,39 @@ test('HTTP MCP endpoint supports authenticated tool listing and calls', async (t
     provider: 'test',
   });
 });
+
+test('HTTP MCP endpoint enforces tool scopes', async (t) => {
+  const server = createHttpServer({
+    operations: createOperations(),
+    apiKeys: [{ name: 'read-only', key: 'read-secret', scopes: ['read'] }],
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : null;
+  assert.ok(port);
+
+  const client = new Client({ name: 'http-mcp-scope-test', version: '1.0.0' }, { capabilities: {} });
+  const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+    requestInit: {
+      headers: {
+        Authorization: 'Bearer read-secret',
+      },
+    },
+  });
+
+  t.after(async () => {
+    await transport.close();
+  });
+
+  await client.connect(transport);
+
+  const readResult = await client.callTool({ name: 'sandbox_status', arguments: {} });
+  assert.equal(JSON.parse(readResult.content[0].text).provider, 'test');
+
+  const denied = await client.callTool({ name: 'sandbox_run_command', arguments: { command: 'pwd' } });
+  assert.equal(denied.isError, true);
+  assert.match(denied.content[0].text, /missing required scope exec/i);
+});

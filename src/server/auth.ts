@@ -1,14 +1,23 @@
 import { timingSafeEqual } from 'node:crypto';
 
+import type { ManagedIdentityStore } from '../management/storage.js';
+import type { CapabilitySet } from '../management/types.js';
+import { mergeCapabilities } from './authorization.js';
+
 export type ApiKeyRecord = {
   name: string;
   key: string;
   scopes: string[];
+  capabilities?: CapabilitySet;
 };
 
 export type AuthResult =
   | { ok: true; apiKey: ApiKeyRecord }
   | { ok: false; status: 401; error: string };
+
+export type ManagementAuthResult =
+  | { ok: true }
+  | { ok: false; status: 401 | 503; error: string };
 
 export function loadApiKeys(env: Record<string, string | undefined> = process.env): ApiKeyRecord[] {
   const fromJson = env.SANDBOX_API_KEYS_JSON?.trim();
@@ -39,27 +48,68 @@ export function authenticateBearerToken(
   authorizationHeader: string | undefined,
   apiKeys: ApiKeyRecord[],
 ): AuthResult {
-  if (!authorizationHeader) {
-    return { ok: false, status: 401, error: 'Missing Authorization header' };
-  }
-
-  const match = authorizationHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
-    return { ok: false, status: 401, error: 'Authorization header must use Bearer token format' };
-  }
-
-  const token = match[1].trim();
-  if (!token) {
-    return { ok: false, status: 401, error: 'Bearer token is empty' };
-  }
+  const parsed = parseBearerToken(authorizationHeader);
+  if (!parsed.ok) return parsed;
 
   for (const apiKey of apiKeys) {
-    if (safeEqual(token, apiKey.key)) {
+    if (safeEqual(parsed.token, apiKey.key)) {
       return { ok: true, apiKey };
     }
   }
 
   return { ok: false, status: 401, error: 'Invalid API key' };
+}
+
+export async function authenticateSandboxRequest(
+  authorizationHeader: string | undefined,
+  apiKeys: ApiKeyRecord[],
+  managedIdentityStore?: ManagedIdentityStore,
+): Promise<AuthResult> {
+  const parsed = parseBearerToken(authorizationHeader);
+  if (!parsed.ok) return parsed;
+
+  for (const apiKey of apiKeys) {
+    if (safeEqual(parsed.token, apiKey.key)) {
+      return { ok: true, apiKey };
+    }
+  }
+
+  if (managedIdentityStore) {
+    const managedKey = await managedIdentityStore.getKeyBySecret(parsed.token);
+    if (managedKey && managedKey.status === 'active') {
+      const account = await managedIdentityStore.getAccount(managedKey.accountId);
+      if (account && account.status === 'active') {
+        return {
+          ok: true,
+          apiKey: {
+            name: account.slug,
+            key: parsed.token,
+            scopes: managedKey.scopes,
+            capabilities: mergeCapabilities(account.capabilities, managedKey.capabilityOverrides),
+          },
+        };
+      }
+    }
+  }
+
+  return { ok: false, status: 401, error: 'Invalid API key' };
+}
+
+export function authenticateManagementKey(
+  authorizationHeader: string | undefined,
+  managementKey: string | undefined,
+): ManagementAuthResult {
+  const configuredKey = managementKey?.trim();
+  if (!configuredKey) {
+    return { ok: false, status: 503, error: 'Management API not configured yet. Set SANDBOX_MANAGEMENT_KEY and redeploy.' };
+  }
+
+  const parsed = parseBearerToken(authorizationHeader);
+  if (!parsed.ok) return parsed;
+
+  return safeEqual(parsed.token, configuredKey)
+    ? { ok: true }
+    : { ok: false, status: 401, error: 'Invalid management key' };
 }
 
 function normalizeApiKeyRecord(input: unknown, fallbackName: string): ApiKeyRecord {
@@ -79,6 +129,24 @@ function normalizeApiKeyRecord(input: unknown, fallbackName: string): ApiKeyReco
       ? record.scopes.filter((scope): scope is string => typeof scope === 'string' && !!scope.trim())
       : ['read', 'write', 'exec'],
   };
+}
+
+function parseBearerToken(authorizationHeader: string | undefined): { ok: true; token: string } | { ok: false; status: 401; error: string } {
+  if (!authorizationHeader) {
+    return { ok: false, status: 401, error: 'Missing Authorization header' };
+  }
+
+  const match = authorizationHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    return { ok: false, status: 401, error: 'Authorization header must use Bearer token format' };
+  }
+
+  const token = match[1].trim();
+  if (!token) {
+    return { ok: false, status: 401, error: 'Bearer token is empty' };
+  }
+
+  return { ok: true, token };
 }
 
 function safeEqual(left: string, right: string): boolean {

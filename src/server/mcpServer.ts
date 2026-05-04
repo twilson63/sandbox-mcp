@@ -2,9 +2,19 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import * as z from 'zod/v3';
 
 import type { SandboxTenantContext } from '../sandbox/types.js';
+import { requireScopes } from './authorization.js';
 import type { SandboxOperations } from './operations.js';
 
-export function createMcpServer(operations: SandboxOperations, context: SandboxTenantContext = { tenantId: 'default', sandboxName: 'default' }) {
+export type McpServerOptions = {
+  onToolResult?: (event: { tool: string; sandboxName: string; isError: boolean }) => void;
+};
+
+export function createMcpServer(
+  operations: SandboxOperations,
+  context: SandboxTenantContext = { tenantId: 'default', sandboxName: 'default' },
+  grantedScopes: string[] = ['read', 'write', 'exec'],
+  options: McpServerOptions = {},
+) {
   const server = new McpServer({
     name: 'daytona-sandbox',
     version: '0.1.0',
@@ -14,21 +24,21 @@ export function createMcpServer(operations: SandboxOperations, context: SandboxT
     'sandbox_start',
     'Start or reuse the configured sandbox and return its status.',
     { sandbox: z.string().optional().describe('Optional sandbox name, defaults to default') } as any,
-    async (args: any) => textResult(await operations.start(withSandbox(context, args?.sandbox))),
+    async (args: any) => withScope('write', 'sandbox_start', args?.sandbox, async () => textResult(await operations.start(withSandbox(context, args?.sandbox)))),
   );
 
   server.tool(
     'sandbox_status',
     'Get the current sandbox status.',
     { sandbox: z.string().optional().describe('Optional sandbox name, defaults to default') } as any,
-    async (args: any) => textResult(await operations.status(withSandbox(context, args?.sandbox))),
+    async (args: any) => withScope('read', 'sandbox_status', args?.sandbox, async () => textResult(await operations.status(withSandbox(context, args?.sandbox)))),
   );
 
   server.tool(
     'sandbox_reset',
     'Clear cached sandbox state so the next start creates or re-resolves a fresh sandbox.',
     { sandbox: z.string().optional().describe('Optional sandbox name, defaults to default') } as any,
-    async (args: any) => textResult(await operations.reset(withSandbox(context, args?.sandbox))),
+    async (args: any) => withScope('write', 'sandbox_reset', args?.sandbox, async () => textResult(await operations.reset(withSandbox(context, args?.sandbox)))),
   );
 
   server.tool(
@@ -38,7 +48,7 @@ export function createMcpServer(operations: SandboxOperations, context: SandboxT
       sandbox: z.string().optional().describe('Optional sandbox name, defaults to default'),
       path: z.string().optional().describe('Path to list, such as . or app'),
     } as any,
-    async (args: any) => textResult(await operations.listFiles(args, withSandbox(context, args?.sandbox))),
+    async (args: any) => withScope('read', 'sandbox_list_files', args?.sandbox, async () => textResult(await operations.listFiles(args, withSandbox(context, args?.sandbox)))),
   );
 
   server.tool(
@@ -48,7 +58,7 @@ export function createMcpServer(operations: SandboxOperations, context: SandboxT
       sandbox: z.string().optional().describe('Optional sandbox name, defaults to default'),
       path: z.string().describe('Path to the file to read'),
     } as any,
-    async (args: any) => textResult(await operations.readFile(args, withSandbox(context, args?.sandbox))),
+    async (args: any) => withScope('read', 'sandbox_read_file', args?.sandbox, async () => textResult(await operations.readFile(args, withSandbox(context, args?.sandbox)))),
   );
 
   server.tool(
@@ -59,7 +69,7 @@ export function createMcpServer(operations: SandboxOperations, context: SandboxT
       path: z.string().describe('Path to the file to write'),
       content: z.string().describe('Full file content to write'),
     } as any,
-    async (args: any) => textResult(await operations.writeFile(args, withSandbox(context, args?.sandbox))),
+    async (args: any) => withScope('write', 'sandbox_write_file', args?.sandbox, async () => textResult(await operations.writeFile(args, withSandbox(context, args?.sandbox)))),
   );
 
   server.tool(
@@ -69,14 +79,14 @@ export function createMcpServer(operations: SandboxOperations, context: SandboxT
       sandbox: z.string().optional().describe('Optional sandbox name, defaults to default'),
       command: z.string().describe('Shell command to execute inside the sandbox'),
     } as any,
-    async (args: any) => textResult(await operations.runCommand(args, withSandbox(context, args?.sandbox))),
+    async (args: any) => withScope('exec', 'sandbox_run_command', args?.sandbox, async () => textResult(await operations.runCommand(args, withSandbox(context, args?.sandbox)))),
   );
 
   server.tool(
     'sandbox_run_app',
     'Start the app in app/ and return sandbox status with preview URL if available.',
     { sandbox: z.string().optional().describe('Optional sandbox name, defaults to default') } as any,
-    async (args: any) => textResult(await operations.runApp(withSandbox(context, args?.sandbox))),
+    async (args: any) => withScope('exec', 'sandbox_run_app', args?.sandbox, async () => textResult(await operations.runApp(withSandbox(context, args?.sandbox)))),
   );
 
   server.tool(
@@ -86,10 +96,22 @@ export function createMcpServer(operations: SandboxOperations, context: SandboxT
       sandbox: z.string().optional().describe('Optional sandbox name, defaults to default'),
       port: z.number().int().positive().optional().describe('HTTP port to preview, defaults to 4646'),
     } as any,
-    async (args: any) => textResult(await operations.preview(args, withSandbox(context, args?.sandbox))),
+    async (args: any) => withScope('read', 'sandbox_preview', args?.sandbox, async () => textResult(await operations.preview(args, withSandbox(context, args?.sandbox)))),
   );
 
   return server;
+
+  async function withScope<T>(scope: 'read' | 'write' | 'exec', subject: string, sandboxName: string | undefined, action: () => Promise<T>): Promise<T> {
+    try {
+      requireScopes(grantedScopes, scope, subject);
+      const result = await action();
+      options.onToolResult?.({ tool: subject, sandboxName: sandboxName?.trim() || context.sandboxName || 'default', isError: false });
+      return result;
+    } catch (error) {
+      options.onToolResult?.({ tool: subject, sandboxName: sandboxName?.trim() || context.sandboxName || 'default', isError: true });
+      throw error;
+    }
+  }
 }
 
 function withSandbox(context: SandboxTenantContext, sandboxName?: string): SandboxTenantContext {

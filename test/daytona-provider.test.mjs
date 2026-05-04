@@ -9,6 +9,9 @@ import { DaytonaSandboxProvider } from '../dist/sandbox/daytonaProvider.js';
 const DEFAULT_CONTEXT = { tenantId: 'default', sandboxName: 'default' };
 const BILL_CONTEXT = { tenantId: 'bill', sandboxName: 'default' };
 const CRM_CONTEXT = { tenantId: 'default', sandboxName: 'crm-prototype' };
+const LIMITED_DEFAULT_CONTEXT = { tenantId: 'limited', sandboxName: 'default', capabilities: { maxSandboxes: 1 } };
+const LIMITED_CRM_CONTEXT = { tenantId: 'limited', sandboxName: 'crm-prototype', capabilities: { maxSandboxes: 1 } };
+const EPHEMERAL_CONTEXT = { tenantId: 'ephemeral', sandboxName: 'default', capabilities: { persistenceAllowed: false } };
 
 function createFakeSandbox() {
   const calls = [];
@@ -176,6 +179,46 @@ test('one tenant can manage multiple named sandboxes in provider state', async (
         },
       },
     },
+  });
+});
+
+test('provider enforces maxSandboxes limit per tenant', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
+  let counter = 0;
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir },
+    createImpl: async (_input, sandbox) => ({ ...sandbox, id: `sbx-${++counter}` }),
+  });
+
+  const first = await provider.start(LIMITED_DEFAULT_CONTEXT);
+  assert.equal(first.workspaceId, 'sbx-1');
+
+  await assert.rejects(
+    provider.start(LIMITED_CRM_CONTEXT),
+    /sandbox quota exceeded.*maxSandboxes=1/i,
+  );
+
+  assert.deepEqual(await provider.start(LIMITED_DEFAULT_CONTEXT), {
+    workspaceId: 'sbx-1',
+    state: 'running',
+    previewUrl: null,
+    provider: 'daytona',
+  });
+});
+
+test('provider skips persistence when persistenceAllowed is false', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
+  const stateFile = join(stateDir, 'sandbox-state.json');
+  const { provider } = createProvider({ env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_STATE_DIR: stateDir } });
+
+  const started = await provider.start(EPHEMERAL_CONTEXT);
+  assert.equal(started.workspaceId, 'sbx-123');
+  assert.equal(existsSync(stateFile), false);
+  assert.deepEqual(await provider.getStatus(EPHEMERAL_CONTEXT), {
+    workspaceId: 'sbx-123',
+    state: 'running',
+    previewUrl: null,
+    provider: 'daytona',
   });
 });
 
