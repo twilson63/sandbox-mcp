@@ -39,7 +39,21 @@ const authHeaders = {
   'Content-Type': 'application/json',
 };
 
-const sandboxStatus = await fetchJson(`${baseUrl}/sandbox/status`, {
+const sandboxStart = await fetchJson(`${baseUrl}/sandbox/start`, {
+  method: 'POST',
+  headers: authHeaders,
+  body: JSON.stringify({ sandbox: 'smoke-test' }),
+});
+console.log('POST /sandbox/start ->', sandboxStart.status, JSON.stringify(sandboxStart.body));
+if (sandboxStart.status !== 200) {
+  fail('Sandbox start failed');
+}
+
+if (!sandboxStart.body || typeof sandboxStart.body.provider !== 'string') {
+  fail('Sandbox start response was missing expected fields');
+}
+
+const sandboxStatus = await fetchJson(`${baseUrl}/sandbox/status?sandbox=smoke-test`, {
   headers: { Authorization: `Bearer ${bearerToken}` },
 });
 console.log('GET /sandbox/status ->', sandboxStatus.status, JSON.stringify(sandboxStatus.body));
@@ -54,7 +68,7 @@ if (!sandboxStatus.body || typeof sandboxStatus.body.provider !== 'string') {
 const listFiles = await fetchJson(`${baseUrl}/sandbox/list-files`, {
   method: 'POST',
   headers: authHeaders,
-  body: JSON.stringify({ path: '.' }),
+  body: JSON.stringify({ sandbox: 'smoke-test', path: '.' }),
 });
 console.log('POST /sandbox/list-files ->', listFiles.status, JSON.stringify(listFiles.body));
 if (listFiles.status !== 200) {
@@ -68,7 +82,7 @@ if (!listFiles.body || !Array.isArray(listFiles.body.files)) {
 const runCommand = await fetchJson(`${baseUrl}/sandbox/run-command`, {
   method: 'POST',
   headers: authHeaders,
-  body: JSON.stringify({ command: 'pwd' }),
+  body: JSON.stringify({ sandbox: 'smoke-test', command: 'pwd' }),
 });
 console.log('POST /sandbox/run-command ->', runCommand.status, JSON.stringify(runCommand.body));
 if (runCommand.status !== 200) {
