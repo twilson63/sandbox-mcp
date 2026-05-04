@@ -52,7 +52,7 @@ async function startServer() {
   };
 }
 
-test('health endpoint is public', async (t) => {
+test('health and metrics endpoints are public', async (t) => {
   const { server, baseUrl } = await startServer();
   t.after(() => server.close());
 
@@ -62,6 +62,14 @@ test('health endpoint is public', async (t) => {
     ok: true,
     configured: true,
     auth: { apiKeysConfigured: 1 },
+  });
+
+  const metrics = await fetch(`${baseUrl}/metrics`);
+  assert.equal(metrics.status, 200);
+  assert.deepEqual(await metrics.json(), {
+    rest: { requests: 1, errors: 0, authFailures: 0 },
+    management: { requests: 0, mutations: 0, authFailures: 0 },
+    mcp: { sessionsStarted: 0, sessionsClosed: 0, toolCalls: 0, toolErrors: 0, authFailures: 0 },
   });
 });
 
@@ -167,6 +175,48 @@ test('server returns 404 for unknown routes', async (t) => {
 
   assert.equal(response.status, 404);
   assert.deepEqual(await response.json(), { error: 'Not found' });
+});
+
+test('server returns 403 when bearer token lacks required scope', async (t) => {
+  const server = createHttpServer({
+    operations: createOperations(),
+    apiKeys: [{ name: 'read-only', key: 'read-secret', scopes: ['read'] }],
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : null;
+  assert.ok(port);
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const writeDenied = await fetch(`${baseUrl}/sandbox/write-file`, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer read-secret',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ path: 'app/index.js', content: 'hello' }),
+  });
+
+  assert.equal(writeDenied.status, 403);
+  assert.deepEqual(await writeDenied.json(), {
+    error: 'Forbidden: missing required scope write for POST /sandbox/write-file',
+  });
+
+  const execDenied = await fetch(`${baseUrl}/sandbox/run-command`, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer read-secret',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ command: 'pwd' }),
+  });
+
+  assert.equal(execDenied.status, 403);
+  assert.deepEqual(await execDenied.json(), {
+    error: 'Forbidden: missing required scope exec for POST /sandbox/run-command',
+  });
 });
 
 test('server returns 400 for invalid json and invalid request bodies', async (t) => {

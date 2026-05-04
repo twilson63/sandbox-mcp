@@ -8,9 +8,12 @@ export interface SandboxStatus {
   error?: string;
 }
 
+import type { CapabilitySet } from '../management/types.js';
+
 export interface SandboxTenantContext {
   tenantId: string;
   sandboxName?: string;
+  capabilities?: CapabilitySet;
 }
 
 import type { CommandResult } from './command.js';

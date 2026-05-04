@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+import type { ManagedIdentityStore } from '../management/storage.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 
-import { authenticateBearerToken, type ApiKeyRecord } from './auth.js';
+import { authenticateSandboxRequest, type ApiKeyRecord } from './auth.js';
 import { createMcpServer } from './mcpServer.js';
 import type { SandboxOperations } from './operations.js';
+import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
 
 type SessionEntry = {
   transport: StreamableHTTPServerTransport;
@@ -15,23 +17,35 @@ type SessionEntry = {
 export type McpHttpHandlerOptions = {
   operations: SandboxOperations;
   apiKeys: ApiKeyRecord[];
+  managedIdentityStore?: ManagedIdentityStore;
+  telemetry?: InMemoryTelemetry;
+  logger?: (event: LogEvent) => void;
 };
 
 export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
   const sessions = new Map<string, SessionEntry>();
+  const telemetry = options.telemetry ?? new InMemoryTelemetry();
+  const logger = options.logger ?? defaultLogger;
 
   return async function handleMcpRequest(request: IncomingMessage, response: ServerResponse) {
-    if (options.apiKeys.length === 0) {
+    const started = Date.now();
+    const requestId = readHeader(request, 'x-request-id') ?? randomUUID();
+    response.setHeader('X-Request-Id', requestId);
+
+    if (options.apiKeys.length === 0 && !options.managedIdentityStore) {
       sendJson(response, 503, {
         error: 'Server not configured yet. Set SANDBOX_API_KEYS or SANDBOX_API_KEYS_JSON and redeploy.',
       });
+      logger({ level: 'warn', event: 'mcp.request_completed', transport: 'mcp', requestId, statusCode: 503, outcome: 'error', durationMs: Date.now() - started, error: 'Server not configured yet. Set SANDBOX_API_KEYS or SANDBOX_API_KEYS_JSON and redeploy.' });
       return;
     }
 
-    const auth = authenticateBearerToken(request.headers.authorization, options.apiKeys);
+    const auth = await authenticateSandboxRequest(request.headers.authorization, options.apiKeys, options.managedIdentityStore);
     if (!auth.ok) {
+      telemetry.recordMcpAuthFailure();
       response.setHeader('WWW-Authenticate', 'Bearer');
       sendJson(response, auth.status, { error: auth.error });
+      logger({ level: 'warn', event: 'mcp.auth_failed', transport: 'mcp', requestId, statusCode: auth.status, outcome: 'unauthorized', durationMs: Date.now() - started, error: auth.error });
       return;
     }
 
@@ -88,6 +102,8 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (newSessionId) => {
         sessions.set(newSessionId, { transport });
+        telemetry.recordMcpSessionStarted();
+        logger({ level: 'info', event: 'mcp.session_started', transport: 'mcp', requestId, tenantId: auth.apiKey.name, statusCode: 200, outcome: 'success', durationMs: Date.now() - started, sessionId: newSessionId });
       },
     });
 
@@ -95,10 +111,22 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
       const activeSessionId = transport.sessionId;
       if (activeSessionId) {
         sessions.delete(activeSessionId);
+        telemetry.recordMcpSessionClosed();
+        logger({ level: 'info', event: 'mcp.session_closed', transport: 'mcp', tenantId: auth.apiKey.name, sessionId: activeSessionId, outcome: 'success' });
       }
     };
 
-    const server = createMcpServer(options.operations, { tenantId: auth.apiKey.name, sandboxName: 'default' });
+    const server = createMcpServer(
+      options.operations,
+      { tenantId: auth.apiKey.name, sandboxName: 'default', capabilities: auth.apiKey.capabilities },
+      auth.apiKey.scopes,
+      {
+        onToolResult: ({ tool, isError, sandboxName }) => {
+          telemetry.recordMcpToolCall(isError);
+          logger({ level: isError ? 'warn' : 'info', event: 'mcp.tool_call', transport: 'mcp', requestId, tenantId: auth.apiKey.name, sandboxName, tool, outcome: isError ? 'error' : 'success' });
+        },
+      },
+    );
     await server.connect(transport);
     await transport.handleRequest(request, response, body);
   };

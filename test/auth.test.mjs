@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { authenticateBearerToken, loadApiKeys } from '../dist/server/auth.js';
+import { authenticateBearerToken, authenticateManagementKey, authenticateSandboxRequest, loadApiKeys } from '../dist/server/auth.js';
 
 test('loadApiKeys parses CSV env keys', () => {
   const keys = loadApiKeys({ SANDBOX_API_KEYS: 'alpha, beta ' });
@@ -46,6 +46,86 @@ test('authenticateBearerToken rejects missing and invalid tokens', () => {
   });
 
   assert.deepEqual(authenticateBearerToken('Bearer wrong', apiKeys), {
+    ok: false,
+    status: 401,
+    error: 'Invalid API key',
+  });
+});
+
+test('authenticateManagementKey accepts configured management key and rejects others', () => {
+  assert.deepEqual(authenticateManagementKey('Bearer manage-secret', 'manage-secret'), { ok: true });
+  assert.deepEqual(authenticateManagementKey('Bearer wrong', 'manage-secret'), {
+    ok: false,
+    status: 401,
+    error: 'Invalid management key',
+  });
+  assert.deepEqual(authenticateManagementKey(undefined, 'manage-secret'), {
+    ok: false,
+    status: 401,
+    error: 'Missing Authorization header',
+  });
+  assert.deepEqual(authenticateManagementKey('Bearer manage-secret', undefined), {
+    ok: false,
+    status: 503,
+    error: 'Management API not configured yet. Set SANDBOX_MANAGEMENT_KEY and redeploy.',
+  });
+});
+
+test('authenticateSandboxRequest accepts managed keys for active accounts only', async () => {
+  const managedIdentityStore = {
+    async getKeyBySecret(secret) {
+      if (secret === 'managed-secret') {
+        return {
+          keyId: 'key-1',
+          accountId: 'acct-1',
+          name: 'primary',
+          keyPrefix: 'smcp_123',
+          secretHash: 'hash',
+          status: 'active',
+          scopes: ['read'],
+          capabilityOverrides: { persistenceAllowed: false },
+          createdAt: '2026-05-01T00:00:00.000Z',
+          updatedAt: '2026-05-01T00:00:00.000Z',
+          lastUsedAt: null,
+        };
+      }
+      if (secret === 'disabled-secret') {
+        return {
+          keyId: 'key-2',
+          accountId: 'acct-2',
+          name: 'primary',
+          keyPrefix: 'smcp_123',
+          secretHash: 'hash',
+          status: 'disabled',
+          scopes: ['read'],
+          capabilityOverrides: {},
+          createdAt: '2026-05-01T00:00:00.000Z',
+          updatedAt: '2026-05-01T00:00:00.000Z',
+          lastUsedAt: null,
+        };
+      }
+      return null;
+    },
+    async getAccount(accountId) {
+      if (accountId === 'acct-1') return {
+        accountId: 'acct-1', slug: 'team-one', displayName: 'Team One', status: 'active', capabilities: { maxSandboxes: 2, persistenceAllowed: true }, createdAt: '2026-05-01T00:00:00.000Z', updatedAt: '2026-05-01T00:00:00.000Z',
+      };
+      if (accountId === 'acct-2') return {
+        accountId: 'acct-2', slug: 'team-two', displayName: 'Team Two', status: 'disabled', capabilities: {}, createdAt: '2026-05-01T00:00:00.000Z', updatedAt: '2026-05-01T00:00:00.000Z',
+      };
+      return null;
+    },
+  };
+
+  const valid = await authenticateSandboxRequest('Bearer managed-secret', [], managedIdentityStore);
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.apiKey.name, 'team-one');
+    assert.deepEqual(valid.apiKey.scopes, ['read']);
+    assert.deepEqual(valid.apiKey.capabilities, { maxSandboxes: 2, persistenceAllowed: false });
+  }
+
+  assert.deepEqual(await authenticateSandboxRequest('Bearer disabled-secret', [], managedIdentityStore), {
     ok: false,
     status: 401,
     error: 'Invalid API key',

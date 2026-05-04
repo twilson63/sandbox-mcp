@@ -61,6 +61,8 @@ API keys are configured via environment variables for now.
 
 For a compact hosted reference, see [`API_REFERENCE.md`](./API_REFERENCE.md).
 
+For managed API-key rollout guidance, see [`MANAGED_API_KEYS_MIGRATION.md`](./MANAGED_API_KEYS_MIGRATION.md) and [`RELEASE_CHECKLIST.md`](./RELEASE_CHECKLIST.md).
+
 ## HTTP API reference
 
 All sandbox HTTP endpoints require:
