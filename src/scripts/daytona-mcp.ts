@@ -11,7 +11,7 @@ const sandbox = getSandboxProvider();
 const operations = createSandboxOperations(sandbox);
 
 async function main() {
-  const server = createMcpServer(operations);
+  const server = createMcpServer(operations, { tenantId: 'default', sandboxName: 'default' });
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

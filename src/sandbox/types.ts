@@ -8,16 +8,21 @@ export interface SandboxStatus {
   error?: string;
 }
 
+export interface SandboxTenantContext {
+  tenantId: string;
+  sandboxName?: string;
+}
+
 import type { CommandResult } from './command.js';
 
 export interface SandboxProvider {
-  getStatus(): Promise<SandboxStatus>;
-  start(): Promise<SandboxStatus>;
-  reset(): Promise<SandboxStatus>;
-  listFiles(path?: string): Promise<string[]>;
-  readFile(path: string): Promise<string>;
-  writeFile(path: string, content: string): Promise<void>;
-  runCommand(command: string): Promise<CommandResult>;
-  runApp(): Promise<SandboxStatus>;
-  getPreview(port?: number): Promise<SandboxStatus>;
+  getStatus(context: SandboxTenantContext): Promise<SandboxStatus>;
+  start(context: SandboxTenantContext): Promise<SandboxStatus>;
+  reset(context: SandboxTenantContext): Promise<SandboxStatus>;
+  listFiles(context: SandboxTenantContext, path?: string): Promise<string[]>;
+  readFile(context: SandboxTenantContext, path: string): Promise<string>;
+  writeFile(context: SandboxTenantContext, path: string, content: string): Promise<void>;
+  runCommand(context: SandboxTenantContext, command: string): Promise<CommandResult>;
+  runApp(context: SandboxTenantContext): Promise<SandboxStatus>;
+  getPreview(context: SandboxTenantContext, port?: number): Promise<SandboxStatus>;
 }

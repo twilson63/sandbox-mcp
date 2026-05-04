@@ -1,36 +1,38 @@
-import type { SandboxProvider } from '../sandbox/types.js';
+import type { SandboxProvider, SandboxTenantContext } from '../sandbox/types.js';
+
+const DEFAULT_CONTEXT: SandboxTenantContext = { tenantId: 'default', sandboxName: 'default' };
 
 export function createSandboxOperations(sandbox: SandboxProvider) {
   return {
-    async start() {
-      return await sandbox.start();
+    async start(context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.start(context);
     },
 
-    async status() {
-      return await sandbox.getStatus();
+    async status(context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.getStatus(context);
     },
 
-    async reset() {
-      return await sandbox.reset();
+    async reset(context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.reset(context);
     },
 
-    async listFiles(input: { path?: string } = {}) {
+    async listFiles(input: { path?: string } = {}, context: SandboxTenantContext = DEFAULT_CONTEXT) {
       const path = input.path ?? '.';
       return {
         path,
-        files: await sandbox.listFiles(path),
+        files: await sandbox.listFiles(context, path),
       };
     },
 
-    async readFile(input: { path: string }) {
+    async readFile(input: { path: string }, context: SandboxTenantContext = DEFAULT_CONTEXT) {
       return {
         path: input.path,
-        content: await sandbox.readFile(input.path),
+        content: await sandbox.readFile(context, input.path),
       };
     },
 
-    async writeFile(input: { path: string; content: string }) {
-      await sandbox.writeFile(input.path, input.content);
+    async writeFile(input: { path: string; content: string }, context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      await sandbox.writeFile(context, input.path, input.content);
       return {
         ok: true,
         path: input.path,
@@ -38,19 +40,19 @@ export function createSandboxOperations(sandbox: SandboxProvider) {
       };
     },
 
-    async runCommand(input: { command: string }) {
+    async runCommand(input: { command: string }, context: SandboxTenantContext = DEFAULT_CONTEXT) {
       return {
         command: input.command,
-        ...(await sandbox.runCommand(input.command)),
+        ...(await sandbox.runCommand(context, input.command)),
       };
     },
 
-    async runApp() {
-      return await sandbox.runApp();
+    async runApp(context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.runApp(context);
     },
 
-    async preview(input: { port?: number } = {}) {
-      return await sandbox.getPreview(input.port ?? 4646);
+    async preview(input: { port?: number } = {}, context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.getPreview(context, input.port ?? 4646);
     },
   };
 }
