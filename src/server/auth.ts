@@ -8,7 +8,7 @@ export type ApiKeyRecord = {
   name: string;
   key: string;
   scopes: string[];
-  capabilities?: CapabilitySet;
+  capabilities: CapabilitySet;
 };
 
 export type AuthResult =
@@ -41,6 +41,7 @@ export function loadApiKeys(env: Record<string, string | undefined> = process.en
       name: `key-${index + 1}`,
       key,
       scopes: ['read', 'write', 'exec'],
+      capabilities: {},
     }));
 }
 
@@ -128,6 +129,7 @@ function normalizeApiKeyRecord(input: unknown, fallbackName: string): ApiKeyReco
     scopes: Array.isArray(record.scopes)
       ? record.scopes.filter((scope): scope is string => typeof scope === 'string' && !!scope.trim())
       : ['read', 'write', 'exec'],
+    capabilities: {},
   };
 }
 

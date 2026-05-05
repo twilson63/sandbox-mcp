@@ -9,6 +9,8 @@ test('loadApiKeys parses CSV env keys', () => {
   assert.equal(keys[0].key, 'alpha');
   assert.equal(keys[1].key, 'beta');
   assert.deepEqual(keys[0].scopes, ['read', 'write', 'exec']);
+  assert.deepEqual(keys[0].capabilities, {});
+  assert.deepEqual(keys[1].capabilities, {});
 });
 
 test('loadApiKeys parses JSON env keys', () => {
@@ -20,6 +22,7 @@ test('loadApiKeys parses JSON env keys', () => {
   assert.equal(keys[0].name, 'scout');
   assert.equal(keys[0].key, 'secret');
   assert.deepEqual(keys[0].scopes, ['read']);
+  assert.deepEqual(keys[0].capabilities, {});
 });
 
 test('authenticateBearerToken accepts valid bearer token', () => {
