@@ -14,6 +14,7 @@ export interface ManagedIdentityStore {
   getAccountBySlug(slug: string): Promise<ManagedAccount | null>;
   listAccounts(): Promise<ManagedAccount[]>;
   updateAccount(accountId: string, patch: UpdateManagedAccountInput): Promise<ManagedAccount | null>;
+  deleteAccount(accountId: string): Promise<{ deleted: boolean; cascadedKeys: number }>;
   createKey(input: CreateManagedApiKeyInput): Promise<CreatedManagedApiKey>;
   getKey(keyId: string): Promise<ManagedApiKeyRecord | null>;
   getKeyBySecret(secret: string): Promise<ManagedApiKeyRecord | null>;

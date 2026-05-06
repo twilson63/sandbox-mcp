@@ -95,6 +95,28 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
         return finish(200, account);
       }
 
+      if (method === 'DELETE' && accountMatch) {
+        const accountId = decodeURIComponent(accountMatch[1]);
+        const account = await options.store.getAccount(accountId);
+        if (!account) {
+          sendJson(response, 404, { error: 'Account not found' });
+          return true;
+        }
+
+        const cascade = url.searchParams.get('cascade') === 'true';
+        if (!cascade) {
+          const keys = await options.store.listKeys(accountId);
+          if (keys.length > 0) {
+            const message = `Account has ${keys.length} key(s); pass ?cascade=true to delete them along with the account, or delete keys first`;
+            return finish(409, { error: message }, { error: message });
+          }
+        }
+
+        const result = await options.store.deleteAccount(accountId);
+        audit(options, { requestId, actorType: 'management', action: 'account.delete', targetType: 'account', targetId: accountId, timestamp: new Date().toISOString() });
+        return finish(200, { ok: true, accountId, deletedKeys: result.cascadedKeys }, { mutation: true });
+      }
+
       const accountKeysMatch = path.match(/^\/management\/accounts\/([^/]+)\/keys$/);
       if (accountKeysMatch) {
         const accountId = decodeURIComponent(accountKeysMatch[1]);
