@@ -38,7 +38,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
   });
 
   const routes: Record<string, { scopes?: Scope[]; handler: (body: any, context: SandboxTenantContext) => Promise<unknown> }> = {
-    'GET /health': { handler: async () => ({ ok: true, configured: isConfigured, auth: { apiKeysConfigured: apiKeys.length } }) },
+    'GET /health': { handler: async () => ({ ok: true, configured: isConfigured, commit: process.env.BUILD_COMMIT ?? process.env.RENDER_GIT_COMMIT ?? 'unknown', auth: { apiKeysConfigured: apiKeys.length } }) },
     'GET /metrics': { handler: async () => telemetry.getSnapshot() },
     'GET /sandbox/status': { scopes: ['read'], handler: async (_body, context) => await operations.status(context) },
     'POST /sandbox/start': { scopes: ['write'], handler: async (_body, context) => await operations.start(context) },
