@@ -74,6 +74,17 @@ export class FileManagedIdentityStore implements ManagedIdentityStore {
     return updated;
   }
 
+  async deleteAccount(accountId: string): Promise<{ deleted: boolean; cascadedKeys: number }> {
+    const store = this.readStore();
+    const nextAccounts = store.accounts.filter((account) => account.accountId !== accountId);
+    if (nextAccounts.length === store.accounts.length) return { deleted: false, cascadedKeys: 0 };
+
+    const nextKeys = store.keys.filter((key) => key.accountId !== accountId);
+    const cascadedKeys = store.keys.length - nextKeys.length;
+    this.writeStore({ ...store, accounts: nextAccounts, keys: nextKeys });
+    return { deleted: true, cascadedKeys };
+  }
+
   async createKey(input: CreateManagedApiKeyInput): Promise<CreatedManagedApiKey> {
     const store = this.readStore();
     const account = store.accounts.find((entry) => entry.accountId === input.accountId);

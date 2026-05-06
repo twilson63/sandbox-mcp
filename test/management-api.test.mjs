@@ -166,6 +166,71 @@ test('management API supports account and key lifecycle', async (t) => {
   assert.ok(auditEvents.every((event) => event.requestId === 'req-123' || event.requestId));
 });
 
+test('management API supports account deletion with cascade enforcement', async (t) => {
+  const { server, baseUrl, auditEvents, store } = await startServer();
+  t.after(() => server.close());
+
+  const mgmt = { Authorization: 'Bearer manage-secret' };
+  const mgmtJson = { ...mgmt, 'Content-Type': 'application/json' };
+
+  // 404 on missing account
+  const missing = await fetch(`${baseUrl}/management/accounts/does-not-exist`, { method: 'DELETE', headers: mgmt });
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { error: 'Account not found' });
+
+  // Account with no keys → 200, deletedKeys=0
+  const emptyCreate = await fetch(`${baseUrl}/management/accounts`, {
+    method: 'POST',
+    headers: mgmtJson,
+    body: JSON.stringify({ slug: 'empty', displayName: 'Empty' }),
+  });
+  const emptyAccount = await emptyCreate.json();
+  const emptyDelete = await fetch(`${baseUrl}/management/accounts/${emptyAccount.accountId}`, { method: 'DELETE', headers: mgmt });
+  assert.equal(emptyDelete.status, 200);
+  assert.deepEqual(await emptyDelete.json(), { ok: true, accountId: emptyAccount.accountId, deletedKeys: 0 });
+  assert.equal(await store.getAccount(emptyAccount.accountId), null);
+
+  // Account with keys + no cascade → 409, account and keys still present
+  const withKeysCreate = await fetch(`${baseUrl}/management/accounts`, {
+    method: 'POST',
+    headers: mgmtJson,
+    body: JSON.stringify({ slug: 'with-keys', displayName: 'With Keys' }),
+  });
+  const withKeysAccount = await withKeysCreate.json();
+  await fetch(`${baseUrl}/management/accounts/${withKeysAccount.accountId}/keys`, {
+    method: 'POST',
+    headers: mgmtJson,
+    body: JSON.stringify({ name: 'k1' }),
+  });
+  await fetch(`${baseUrl}/management/accounts/${withKeysAccount.accountId}/keys`, {
+    method: 'POST',
+    headers: mgmtJson,
+    body: JSON.stringify({ name: 'k2' }),
+  });
+
+  const blocked = await fetch(`${baseUrl}/management/accounts/${withKeysAccount.accountId}`, { method: 'DELETE', headers: mgmt });
+  assert.equal(blocked.status, 409);
+  const blockedBody = await blocked.json();
+  assert.match(blockedBody.error, /2 key\(s\)/);
+  assert.match(blockedBody.error, /cascade=true/);
+  assert.notEqual(await store.getAccount(withKeysAccount.accountId), null);
+  assert.equal((await store.listKeys(withKeysAccount.accountId)).length, 2);
+
+  // With cascade=true → 200, deletedKeys=2, both account and keys gone
+  const cascade = await fetch(`${baseUrl}/management/accounts/${withKeysAccount.accountId}?cascade=true`, { method: 'DELETE', headers: mgmt });
+  assert.equal(cascade.status, 200);
+  assert.deepEqual(await cascade.json(), { ok: true, accountId: withKeysAccount.accountId, deletedKeys: 2 });
+  assert.equal(await store.getAccount(withKeysAccount.accountId), null);
+  assert.deepEqual(await store.listKeys(withKeysAccount.accountId), []);
+
+  // Audit events: each successful delete should emit account.delete
+  const deletes = auditEvents.filter((event) => event.action === 'account.delete');
+  assert.equal(deletes.length, 2);
+  assert.equal(deletes[0].targetId, emptyAccount.accountId);
+  assert.equal(deletes[1].targetId, withKeysAccount.accountId);
+  assert.ok(deletes.every((event) => event.targetType === 'account' && event.actorType === 'management'));
+});
+
 test('management API returns 503 when management key is not configured', async (t) => {
   const server = createHttpServer({
     operations: createOperations(),
