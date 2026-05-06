@@ -26,3 +26,5 @@ services:
         sync: false
       - key: SANDBOX_API_KEYS_JSON
         sync: false
+      - key: SANDBOX_MANAGEMENT_KEY
+        sync: false
