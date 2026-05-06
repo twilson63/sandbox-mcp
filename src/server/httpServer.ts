@@ -9,6 +9,7 @@ import { createMcpHttpHandler } from './httpMcp.js';
 import { createManagementApiHandler, type AuditEvent } from './managementApi.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
+import { BadRequestError, optionalPositiveInt, requireString } from './validation.js';
 
 export type HttpServerOptions = {
   operations: SandboxOperations;
@@ -21,7 +22,6 @@ export type HttpServerOptions = {
 };
 
 class ServiceUnavailableError extends Error {}
-class BadRequestError extends Error {}
 
 export function createHttpServer(options: HttpServerOptions): Server {
   const { operations, apiKeys } = options;
@@ -167,14 +167,6 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-function requireString(body: any, key: string): string {
-  if (!body || typeof body !== 'object' || typeof body[key] !== 'string' || !body[key].trim()) {
-    throw new BadRequestError(`Request body must include a non-empty string ${key}`);
-  }
-
-  return body[key];
-}
-
 function resolveSandboxName(method: string, url: URL, body: any): string {
   if (method === 'GET') {
     const fromQuery = url.searchParams.get('sandbox');
@@ -184,15 +176,6 @@ function resolveSandboxName(method: string, url: URL, body: any): string {
   return body && typeof body === 'object' && typeof body.sandbox === 'string' && body.sandbox.trim()
     ? body.sandbox.trim()
     : 'default';
-}
-
-function optionalPositiveInt(body: any, key: string): number | undefined {
-  if (!body || typeof body !== 'object' || body[key] == null) return undefined;
-  if (typeof body[key] !== 'number' || !Number.isInteger(body[key]) || body[key] <= 0) {
-    throw new BadRequestError(`Request body field ${key} must be a positive integer`);
-  }
-
-  return body[key];
 }
 
 function readHeader(request: IncomingMessage, name: string): string | undefined {

@@ -5,6 +5,7 @@ import type { ManagedIdentityStore } from '../management/storage.js';
 import { capabilitySchema } from '../management/types.js';
 import { authenticateManagementKey } from './auth.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
+import { BadRequestError } from './validation.js';
 
 export type AuditEvent = {
   requestId: string;
@@ -22,8 +23,6 @@ export type ManagementApiOptions = {
   telemetry?: InMemoryTelemetry;
   logger?: (event: LogEvent) => void;
 };
-
-class BadRequestError extends Error {}
 
 export function createManagementApiHandler(options: ManagementApiOptions) {
   return async function handleManagementRequest(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
@@ -47,6 +46,24 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
 
     const requestId = readHeader(request, 'x-request-id') ?? randomUUID();
     response.setHeader('X-Request-Id', requestId);
+    const log = options.logger ?? defaultLogger;
+
+    const finish = (status: number, body: unknown, opts: { mutation?: boolean; error?: string } = {}): true => {
+      sendJson(response, status, body);
+      options.telemetry?.recordManagementRequest(status, !!opts.mutation);
+      log({
+        level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+        event: 'management.request_completed',
+        transport: 'management',
+        requestId,
+        route: url.pathname,
+        statusCode: status,
+        outcome: status >= 400 ? 'error' : 'success',
+        durationMs: Date.now() - started,
+        ...(opts.error ? { error: opts.error } : {}),
+      });
+      return true;
+    };
 
     try {
       const body = request.method === 'GET' || request.method === 'DELETE' ? undefined : await readJsonBody(request);
@@ -61,17 +78,11 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
           status: optionalEnum((body as any)?.status, ['active', 'disabled']),
         });
         audit(options, { requestId, actorType: 'management', action: 'account.create', targetType: 'account', targetId: account.accountId, timestamp: new Date().toISOString() });
-        sendJson(response, 201, account);
-        options.telemetry?.recordManagementRequest(201, true);
-        (options.logger ?? defaultLogger)({ level: 'info', event: 'management.request_completed', transport: 'management', requestId, route: path, statusCode: 201, outcome: 'success', durationMs: Date.now() - started });
-        return true;
+        return finish(201, account, { mutation: true });
       }
 
       if (method === 'GET' && path === '/management/accounts') {
-        sendJson(response, 200, { accounts: await options.store.listAccounts() });
-        options.telemetry?.recordManagementRequest(200, false);
-        (options.logger ?? defaultLogger)({ level: 'info', event: 'management.request_completed', transport: 'management', requestId, route: path, statusCode: 200, outcome: 'success', durationMs: Date.now() - started });
-        return true;
+        return finish(200, { accounts: await options.store.listAccounts() });
       }
 
       const accountMatch = path.match(/^\/management\/accounts\/([^/]+)$/);
@@ -81,10 +92,7 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
           sendJson(response, 404, { error: 'Account not found' });
           return true;
         }
-        sendJson(response, 200, account);
-        options.telemetry?.recordManagementRequest(200, false);
-        (options.logger ?? defaultLogger)({ level: 'info', event: 'management.request_completed', transport: 'management', requestId, route: path, statusCode: 200, outcome: 'success', durationMs: Date.now() - started });
-        return true;
+        return finish(200, account);
       }
 
       const accountKeysMatch = path.match(/^\/management\/accounts\/([^/]+)\/keys$/);
@@ -105,17 +113,11 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
             status: optionalEnum((body as any)?.status, ['active', 'disabled', 'revoked']),
           });
           audit(options, { requestId, actorType: 'management', action: 'api_key.create', targetType: 'api_key', targetId: created.record.keyId, timestamp: new Date().toISOString() });
-          sendJson(response, 201, { ...created.record, plaintextSecret: created.plaintextSecret });
-          options.telemetry?.recordManagementRequest(201, true);
-          (options.logger ?? defaultLogger)({ level: 'info', event: 'management.request_completed', transport: 'management', requestId, route: path, statusCode: 201, outcome: 'success', durationMs: Date.now() - started });
-          return true;
+          return finish(201, { ...created.record, plaintextSecret: created.plaintextSecret }, { mutation: true });
         }
 
         if (method === 'GET') {
-          sendJson(response, 200, { keys: await options.store.listKeys(accountId) });
-          options.telemetry?.recordManagementRequest(200, false);
-          (options.logger ?? defaultLogger)({ level: 'info', event: 'management.request_completed', transport: 'management', requestId, route: path, statusCode: 200, outcome: 'success', durationMs: Date.now() - started });
-          return true;
+          return finish(200, { keys: await options.store.listKeys(accountId) });
         }
       }
 
@@ -130,10 +132,7 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
             return true;
           }
           audit(options, { requestId, actorType: 'management', action: 'api_key.rotate', targetType: 'api_key', targetId: keyId, timestamp: new Date().toISOString() });
-          sendJson(response, 200, { ...rotated.record, plaintextSecret: rotated.plaintextSecret });
-          options.telemetry?.recordManagementRequest(200, true);
-          (options.logger ?? defaultLogger)({ level: 'info', event: 'management.request_completed', transport: 'management', requestId, route: path, statusCode: 200, outcome: 'success', durationMs: Date.now() - started });
-          return true;
+          return finish(200, { ...rotated.record, plaintextSecret: rotated.plaintextSecret }, { mutation: true });
         }
 
         const updated = await options.store.updateKey(keyId, { status: action === 'disable' ? 'disabled' : 'active' });
@@ -142,10 +141,7 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
           return true;
         }
         audit(options, { requestId, actorType: 'management', action: `api_key.${action}`, targetType: 'api_key', targetId: keyId, timestamp: new Date().toISOString() });
-        sendJson(response, 200, updated);
-        options.telemetry?.recordManagementRequest(200, true);
-        (options.logger ?? defaultLogger)({ level: 'info', event: 'management.request_completed', transport: 'management', requestId, route: path, statusCode: 200, outcome: 'success', durationMs: Date.now() - started });
-        return true;
+        return finish(200, updated, { mutation: true });
       }
 
       const keyDeleteMatch = path.match(/^\/management\/keys\/([^/]+)$/);
@@ -157,24 +153,14 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
           return true;
         }
         audit(options, { requestId, actorType: 'management', action: 'api_key.delete', targetType: 'api_key', targetId: keyId, timestamp: new Date().toISOString() });
-        sendJson(response, 200, { ok: true, keyId });
-        options.telemetry?.recordManagementRequest(200, true);
-        (options.logger ?? defaultLogger)({ level: 'info', event: 'management.request_completed', transport: 'management', requestId, route: path, statusCode: 200, outcome: 'success', durationMs: Date.now() - started });
-        return true;
+        return finish(200, { ok: true, keyId }, { mutation: true });
       }
 
-      sendJson(response, 404, { error: 'Not found' });
-      options.telemetry?.recordManagementRequest(404, false);
-      (options.logger ?? defaultLogger)({ level: 'warn', event: 'management.request_completed', transport: 'management', requestId, route: path, statusCode: 404, outcome: 'error', durationMs: Date.now() - started, error: 'Not found' });
-      return true;
+      return finish(404, { error: 'Not found' }, { error: 'Not found' });
     } catch (error) {
       const statusCode = error instanceof BadRequestError ? 400 : 500;
-      sendJson(response, statusCode, {
-        error: error instanceof Error ? error.message : 'Internal server error',
-      });
-      options.telemetry?.recordManagementRequest(statusCode, false);
-      (options.logger ?? defaultLogger)({ level: statusCode >= 500 ? 'error' : 'warn', event: 'management.request_completed', transport: 'management', requestId, route: url.pathname, statusCode, outcome: 'error', durationMs: Date.now() - started, error: error instanceof Error ? error.message : 'Internal server error' });
-      return true;
+      const message = error instanceof Error ? error.message : 'Internal server error';
+      return finish(statusCode, { error: message }, { error: message });
     }
   };
 }
