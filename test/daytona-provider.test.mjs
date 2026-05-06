@@ -117,6 +117,77 @@ test('start returns error when DAYTONA_API_KEY is missing', async () => {
   });
 });
 
+test('start retries readiness probe and succeeds once sandbox becomes usable', async () => {
+  let pwdAttempts = 0;
+  const flakySandbox = {
+    id: 'sbx-flaky',
+    fs: { async createFolder() {}, async uploadFile() {}, async downloadFile() { return Buffer.from(''); } },
+    process: {
+      async executeCommand(command) {
+        if (command === 'pwd') {
+          pwdAttempts += 1;
+          if (pwdAttempts < 3) {
+            throw new Error('bad request: failed to resolve container IP after 3 attempts: no IP address found');
+          }
+          return { exitCode: 0, result: '/home/daytona' };
+        }
+        return { exitCode: 1, result: 'unexpected command' };
+      },
+    },
+    async getPreviewLink(port) { return { url: `https://preview/${port}` }; },
+  };
+
+  const provider = new DaytonaSandboxProvider({
+    env: { DAYTONA_API_KEY: 'k', DAYTONA_READY_ATTEMPTS: '5', DAYTONA_READY_DELAY_MS: '0' },
+    clientFactory: async () => ({
+      async create() { return flakySandbox; },
+      async get() { return flakySandbox; },
+    }),
+  });
+
+  const status = await provider.start(DEFAULT_CONTEXT);
+  assert.deepEqual(status, { workspaceId: 'sbx-flaky', state: 'running', previewUrl: null, provider: 'daytona' });
+  assert.equal(pwdAttempts, 3, 'should have retried pwd until it succeeded');
+});
+
+test('start returns error when readiness probe never recovers and clears local state', async () => {
+  let pwdAttempts = 0;
+  const brokenSandbox = {
+    id: 'sbx-broken',
+    fs: { async createFolder() {}, async uploadFile() {}, async downloadFile() { return Buffer.from(''); } },
+    process: {
+      async executeCommand() {
+        pwdAttempts += 1;
+        throw new Error('bad request: failed to resolve container IP after 3 attempts: no IP address found');
+      },
+    },
+    async getPreviewLink(port) { return { url: `https://preview/${port}` }; },
+  };
+
+  const provider = new DaytonaSandboxProvider({
+    env: { DAYTONA_API_KEY: 'k', DAYTONA_READY_ATTEMPTS: '3', DAYTONA_READY_DELAY_MS: '0' },
+    clientFactory: async () => ({
+      async create() { return brokenSandbox; },
+      async get() { return brokenSandbox; },
+    }),
+  });
+
+  const status = await provider.start(DEFAULT_CONTEXT);
+  assert.equal(status.state, 'error');
+  assert.equal(status.workspaceId, null, 'failed start should not advertise a workspace id');
+  assert.match(status.error, /did not become usable/);
+  assert.match(status.error, /failed to resolve container IP/);
+  assert.equal(pwdAttempts, 3, 'should have used all configured attempts');
+
+  // Local state must be cleared so subsequent /sandbox/status reports not_started
+  assert.deepEqual(await provider.getStatus(DEFAULT_CONTEXT), {
+    workspaceId: null,
+    state: 'not_started',
+    previewUrl: null,
+    provider: 'daytona',
+  });
+});
+
 test('start creates sandbox once and reports running status', async () => {
   const { provider } = createProvider();
 

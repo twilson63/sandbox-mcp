@@ -60,6 +60,8 @@ const DEFAULT_APP_PORT = 4646;
 const DEFAULT_STATE_FILENAME = 'sandbox-state.json';
 const DEFAULT_SANDBOX_NAME = 'default';
 const LEGACY_DEFAULT_TENANT = 'default';
+const DEFAULT_READY_ATTEMPTS = 5;
+const DEFAULT_READY_DELAY_MS = 1000;
 
 export class DaytonaSandboxProvider implements SandboxProvider {
   private readonly sandboxIds = new Map<string, string>();
@@ -135,6 +137,20 @@ export class DaytonaSandboxProvider implements SandboxProvider {
 
       this.sandboxes.set(key, sandbox);
       this.sandboxIds.set(key, createdSandboxId);
+
+      try {
+        await this.waitUntilUsable(sandbox);
+      } catch (readinessError) {
+        this.clearSandboxState(context);
+        return {
+          workspaceId: null,
+          state: 'error',
+          previewUrl: null,
+          provider: 'daytona',
+          error: `Sandbox created but did not become usable: ${readinessError instanceof Error ? readinessError.message : String(readinessError)}`,
+        };
+      }
+
       if (this.isPersistenceAllowed(context)) this.nonPersistentSandboxKeys.delete(key);
       else this.nonPersistentSandboxKeys.add(key);
       this.persistSandboxState();
@@ -277,6 +293,34 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     const sandbox = await this.requireSandbox(context);
     const result = await sandbox.process.executeCommand('pwd', undefined, undefined, 10);
     if (result.exitCode !== 0) throw new Error(result.result || 'Sandbox is not usable');
+  }
+
+  private async waitUntilUsable(sandbox: DaytonaSandbox): Promise<void> {
+    const attempts = Math.max(1, this.parseEnvInt('DAYTONA_READY_ATTEMPTS', DEFAULT_READY_ATTEMPTS));
+    const delayMs = Math.max(0, this.parseEnvInt('DAYTONA_READY_DELAY_MS', DEFAULT_READY_DELAY_MS));
+    let lastError: unknown = null;
+
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        const result = await sandbox.process.executeCommand('pwd', undefined, undefined, 10);
+        if (result.exitCode === 0) return;
+        lastError = new Error(result.result || 'Sandbox readiness probe failed');
+      } catch (error) {
+        lastError = error;
+      }
+      if (attempt < attempts && delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error('Sandbox readiness probe failed');
+  }
+
+  private parseEnvInt(key: string, fallback: number): number {
+    const raw = this.env[key];
+    if (raw === undefined || raw === '') return fallback;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) ? parsed : fallback;
   }
 
   private async withSandboxRecovery<T>(context: SandboxTenantContext, operation: () => Promise<T>): Promise<T> {
