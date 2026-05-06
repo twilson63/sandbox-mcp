@@ -231,6 +231,127 @@ test('management API supports account deletion with cascade enforcement', async 
   assert.ok(deletes.every((event) => event.targetType === 'account' && event.actorType === 'management'));
 });
 
+test('management API supports PATCH /management/accounts/{id}', async (t) => {
+  const { server, baseUrl, auditEvents, store } = await startServer();
+  t.after(() => server.close());
+
+  const mgmt = { Authorization: 'Bearer manage-secret' };
+  const mgmtJson = { ...mgmt, 'Content-Type': 'application/json' };
+
+  // Set up an account with initial state
+  const create = await fetch(`${baseUrl}/management/accounts`, {
+    method: 'POST',
+    headers: mgmtJson,
+    body: JSON.stringify({ slug: 'patch-target', displayName: 'Original Name', capabilities: { maxSandboxes: 3, persistenceAllowed: true } }),
+  });
+  assert.equal(create.status, 201);
+  const account = await create.json();
+  const accountId = account.accountId;
+
+  // 1. Patch displayName only — capabilities and status preserved
+  let r = await fetch(`${baseUrl}/management/accounts/${accountId}`, {
+    method: 'PATCH',
+    headers: mgmtJson,
+    body: JSON.stringify({ displayName: 'Renamed Account' }),
+  });
+  assert.equal(r.status, 200);
+  let body = await r.json();
+  assert.equal(body.displayName, 'Renamed Account');
+  assert.equal(body.capabilities.maxSandboxes, 3);
+  assert.equal(body.capabilities.persistenceAllowed, true);
+  assert.equal(body.status, 'active');
+  assert.notEqual(body.updatedAt, account.updatedAt);
+
+  // 2. Patch capabilities only — replace semantics (full replacement, not merge)
+  r = await fetch(`${baseUrl}/management/accounts/${accountId}`, {
+    method: 'PATCH',
+    headers: mgmtJson,
+    body: JSON.stringify({ capabilities: { maxSandboxes: 10 } }),
+  });
+  assert.equal(r.status, 200);
+  body = await r.json();
+  assert.equal(body.capabilities.maxSandboxes, 10);
+  assert.equal(body.capabilities.persistenceAllowed, undefined, 'capabilities should be fully replaced, not merged');
+  assert.equal(body.displayName, 'Renamed Account');
+
+  // 3. Patch status active → disabled, then verify a key on this account stops authenticating
+  const keyCreate = await fetch(`${baseUrl}/management/accounts/${accountId}/keys`, {
+    method: 'POST',
+    headers: mgmtJson,
+    body: JSON.stringify({ name: 'patch-test-key' }),
+  });
+  assert.equal(keyCreate.status, 201);
+  const tenantSecret = (await keyCreate.json()).plaintextSecret;
+
+  // Key works while account is active
+  let auth = await fetch(`${baseUrl}/sandbox/status`, { headers: { Authorization: `Bearer ${tenantSecret}` } });
+  assert.equal(auth.status, 200, 'tenant key should work on active account');
+
+  // Disable account via PATCH
+  r = await fetch(`${baseUrl}/management/accounts/${accountId}`, {
+    method: 'PATCH',
+    headers: mgmtJson,
+    body: JSON.stringify({ status: 'disabled' }),
+  });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).status, 'disabled');
+
+  // Same key now rejected because the account is disabled
+  auth = await fetch(`${baseUrl}/sandbox/status`, { headers: { Authorization: `Bearer ${tenantSecret}` } });
+  assert.equal(auth.status, 401, 'tenant key should 401 once its account is disabled');
+
+  // 4. Empty body → 400
+  r = await fetch(`${baseUrl}/management/accounts/${accountId}`, { method: 'PATCH', headers: mgmtJson, body: '{}' });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /at least one of/);
+
+  // 5. Invalid status enum → 400
+  r = await fetch(`${baseUrl}/management/accounts/${accountId}`, {
+    method: 'PATCH',
+    headers: mgmtJson,
+    body: JSON.stringify({ status: 'paused' }),
+  });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /status must be one of/);
+
+  // 5b. Empty displayName → 400
+  r = await fetch(`${baseUrl}/management/accounts/${accountId}`, {
+    method: 'PATCH',
+    headers: mgmtJson,
+    body: JSON.stringify({ displayName: '   ' }),
+  });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /displayName must be a non-empty string/);
+
+  // 5c. Attempt to patch slug → 400
+  r = await fetch(`${baseUrl}/management/accounts/${accountId}`, {
+    method: 'PATCH',
+    headers: mgmtJson,
+    body: JSON.stringify({ slug: 'new-slug' }),
+  });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /slug is not patchable/);
+
+  // 6. PATCH on missing account → 404
+  r = await fetch(`${baseUrl}/management/accounts/does-not-exist`, {
+    method: 'PATCH',
+    headers: mgmtJson,
+    body: JSON.stringify({ displayName: 'whatever' }),
+  });
+  assert.equal(r.status, 404);
+  assert.deepEqual(await r.json(), { error: 'Account not found' });
+
+  // Audit: each successful PATCH emits account.update; failed PATCHes do not
+  const updates = auditEvents.filter((event) => event.action === 'account.update');
+  assert.equal(updates.length, 3, 'three successful PATCH calls should produce three audit events');
+  assert.ok(updates.every((event) => event.targetType === 'account' && event.targetId === accountId && event.actorType === 'management'));
+
+  // Storage cross-check: the disabled status persisted
+  const stored = await store.getAccount(accountId);
+  assert.equal(stored?.status, 'disabled');
+  assert.equal(stored?.displayName, 'Renamed Account');
+});
+
 test('management API returns 503 when management key is not configured', async (t) => {
   const server = createHttpServer({
     operations: createOperations(),

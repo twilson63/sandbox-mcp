@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import type { ManagedIdentityStore } from '../management/storage.js';
-import { capabilitySchema } from '../management/types.js';
+import { capabilitySchema, type UpdateManagedAccountInput } from '../management/types.js';
 import { authenticateManagementKey } from './auth.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
 import { BadRequestError } from './validation.js';
@@ -115,6 +115,18 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
         const result = await options.store.deleteAccount(accountId);
         audit(options, { requestId, actorType: 'management', action: 'account.delete', targetType: 'account', targetId: accountId, timestamp: new Date().toISOString() });
         return finish(200, { ok: true, accountId, deletedKeys: result.cascadedKeys }, { mutation: true });
+      }
+
+      if (method === 'PATCH' && accountMatch) {
+        const accountId = decodeURIComponent(accountMatch[1]);
+        const patch = parseAccountPatch(body);
+        const updated = await options.store.updateAccount(accountId, patch);
+        if (!updated) {
+          sendJson(response, 404, { error: 'Account not found' });
+          return true;
+        }
+        audit(options, { requestId, actorType: 'management', action: 'account.update', targetType: 'account', targetId: accountId, timestamp: new Date().toISOString() });
+        return finish(200, updated, { mutation: true });
       }
 
       const accountKeysMatch = path.match(/^\/management\/accounts\/([^/]+)\/keys$/);
@@ -232,6 +244,42 @@ function parseCapabilities(value: unknown) {
   } catch {
     throw new BadRequestError('Request body field capabilities must be a valid capability object');
   }
+}
+
+function parseAccountPatch(body: unknown): UpdateManagedAccountInput {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new BadRequestError('Request body must be a JSON object with at least one of: displayName, capabilities, status');
+  }
+
+  const raw = body as Record<string, unknown>;
+  if ('slug' in raw) {
+    throw new BadRequestError('Request body field slug is not patchable');
+  }
+
+  const patch: UpdateManagedAccountInput = {};
+
+  if (raw.displayName !== undefined) {
+    if (typeof raw.displayName !== 'string' || !raw.displayName.trim()) {
+      throw new BadRequestError('Request body field displayName must be a non-empty string');
+    }
+    patch.displayName = raw.displayName;
+  }
+
+  if (raw.capabilities !== undefined) {
+    const capabilities = parseCapabilities(raw.capabilities);
+    if (capabilities !== undefined) patch.capabilities = capabilities;
+  }
+
+  if (raw.status !== undefined) {
+    const status = optionalEnum(raw.status, ['active', 'disabled']);
+    if (status !== undefined) patch.status = status;
+  }
+
+  if (Object.keys(patch).length === 0) {
+    throw new BadRequestError('Request body must include at least one of: displayName, capabilities, status');
+  }
+
+  return patch;
 }
 
 function readHeader(request: IncomingMessage, name: string): string | undefined {
