@@ -61,6 +61,7 @@ test('health and metrics endpoints are public', async (t) => {
   assert.deepEqual(await response.json(), {
     ok: true,
     configured: true,
+    commit: 'unknown',
     auth: { apiKeysConfigured: 1 },
   });
 
@@ -98,6 +99,7 @@ test('unconfigured server still passes health but blocks protected routes', asyn
   assert.deepEqual(await health.json(), {
     ok: true,
     configured: false,
+    commit: 'unknown',
     auth: { apiKeysConfigured: 0 },
   });
 
