@@ -9,7 +9,7 @@ import { createMcpHttpHandler } from './httpMcp.js';
 import { createManagementApiHandler, type AuditEvent } from './managementApi.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
-import { BadRequestError, optionalPositiveInt, requireString } from './validation.js';
+import { BadRequestError, optionalEncoding, optionalPositiveInt, requireFilePushArray, requireString, requireStringArray } from './validation.js';
 
 export type HttpServerOptions = {
   operations: SandboxOperations;
@@ -55,6 +55,14 @@ export function createHttpServer(options: HttpServerOptions): Server {
           },
           context,
         ),
+    },
+    'POST /sandbox/pull-files': {
+      scopes: ['read'],
+      handler: async (body, context) => await operations.pullFiles({ paths: requireStringArray(body, 'paths'), encoding: optionalEncoding(body, 'encoding') }, context),
+    },
+    'POST /sandbox/push-files': {
+      scopes: ['write'],
+      handler: async (body, context) => await operations.pushFiles({ files: requireFilePushArray(body, 'files') }, context),
     },
     'POST /sandbox/run-command': {
       scopes: ['exec'],

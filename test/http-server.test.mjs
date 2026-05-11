@@ -23,6 +23,13 @@ function createOperations() {
     async writeFile(input) {
       return { ok: true, path: input.path, bytes: Buffer.byteLength(input.content, 'utf8') };
     },
+    async pullFiles(input) {
+      return { files: input.paths.map((path) => ({ path, content: Buffer.from(`content:${path}`).toString(input.encoding ?? 'base64'), encoding: input.encoding ?? 'base64', bytes: Buffer.byteLength(`content:${path}`) })) };
+    },
+    async pushFiles(input) {
+      const files = input.files.map((file) => ({ path: file.path, bytes: Buffer.byteLength(file.content, file.encoding === 'base64' ? 'base64' : 'utf8') }));
+      return { ok: true, files, bytes: files.reduce((total, file) => total + file.bytes, 0) };
+    },
     async runCommand(input) {
       return { command: input.command, exitCode: 0, stdout: 'ok', stderr: '' };
     },
@@ -165,6 +172,29 @@ test('write-file validates JSON body and returns bytes', async (t) => {
     path: 'app/index.js',
     bytes: 5,
   });
+});
+
+test('bulk file sync endpoints pull and push files', async (t) => {
+  const { server, baseUrl } = await startServer();
+  t.after(() => server.close());
+
+  const pull = await fetch(`${baseUrl}/sandbox/pull-files`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths: ['app/logo.png'] }),
+  });
+  assert.equal(pull.status, 200);
+  assert.deepEqual(await pull.json(), {
+    files: [{ path: 'app/logo.png', content: Buffer.from('content:app/logo.png').toString('base64'), encoding: 'base64', bytes: Buffer.byteLength('content:app/logo.png') }],
+  });
+
+  const push = await fetch(`${baseUrl}/sandbox/push-files`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ files: [{ path: 'app/out.txt', content: 'hello' }] }),
+  });
+  assert.equal(push.status, 200);
+  assert.deepEqual(await push.json(), { ok: true, files: [{ path: 'app/out.txt', bytes: 5 }], bytes: 5 });
 });
 
 test('server returns 404 for unknown routes', async (t) => {

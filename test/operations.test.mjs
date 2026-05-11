@@ -32,6 +32,14 @@ function createSandboxStub() {
     async writeFile(context, path, content) {
       calls.push(['writeFile', context.tenantId, path, content]);
     },
+    async pullFiles(context, paths, encoding = 'base64') {
+      calls.push(['pullFiles', context.tenantId, paths, encoding]);
+      return paths.map((path) => ({ path, content: 'aGVsbG8=', encoding, bytes: 5 }));
+    },
+    async pushFiles(context, files) {
+      calls.push(['pushFiles', context.tenantId, files]);
+      return files.map((file) => ({ path: file.path, bytes: Buffer.byteLength(file.content, file.encoding === 'base64' ? 'base64' : 'utf8') }));
+    },
     async runCommand(context, command) {
       calls.push(['runCommand', context.tenantId, command]);
       return { exitCode: 0, stdout: 'ok', stderr: '' };
@@ -101,6 +109,26 @@ test('operations normalize listFiles/readFile/writeFile payloads', async () => {
     ['listFiles', 'bill', '.'],
     ['readFile', 'bill', 'app/index.js'],
     ['writeFile', 'bill', 'app/index.js', 'héllo'],
+  ]);
+});
+
+test('operations normalize pullFiles/pushFiles payloads', async () => {
+  const { sandbox, calls } = createSandboxStub();
+  const operations = createSandboxOperations(sandbox);
+
+  assert.deepEqual(await operations.pullFiles({ paths: ['app/a.png'] }, BILL_CONTEXT), {
+    files: [{ path: 'app/a.png', content: 'aGVsbG8=', encoding: 'base64', bytes: 5 }],
+  });
+
+  assert.deepEqual(await operations.pushFiles({ files: [{ path: 'app/a.txt', content: 'hello' }] }, BILL_CONTEXT), {
+    ok: true,
+    files: [{ path: 'app/a.txt', bytes: 5 }],
+    bytes: 5,
+  });
+
+  assert.deepEqual(calls, [
+    ['pullFiles', 'bill', ['app/a.png'], 'base64'],
+    ['pushFiles', 'bill', [{ path: 'app/a.txt', content: 'hello' }]],
   ]);
 });
 

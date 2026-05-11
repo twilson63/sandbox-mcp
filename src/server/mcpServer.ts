@@ -73,6 +73,31 @@ export function createMcpServer(
   );
 
   server.tool(
+    'sandbox_pull_files',
+    'Pull multiple files from the sandbox in one call. Returns base64 by default for safe asset transfer.',
+    {
+      sandbox: z.string().optional().describe('Optional sandbox name, defaults to default'),
+      paths: z.array(z.string().min(1)).describe('File paths to pull from the sandbox'),
+      encoding: z.enum(['utf8', 'base64']).optional().describe('Response content encoding, defaults to base64'),
+    } as any,
+    async (args: any) => withScope('read', 'sandbox_pull_files', args?.sandbox, async () => textResult(await operations.pullFiles(args, withSandbox(context, args?.sandbox)))),
+  );
+
+  server.tool(
+    'sandbox_push_files',
+    'Push multiple files into the sandbox in one call. Each file content may be utf8 text or base64.',
+    {
+      sandbox: z.string().optional().describe('Optional sandbox name, defaults to default'),
+      files: z.array(z.object({
+        path: z.string().min(1).describe('Destination path in the sandbox'),
+        content: z.string().describe('File content'),
+        encoding: z.enum(['utf8', 'base64']).optional().describe('Content encoding, defaults to utf8'),
+      })).describe('Files to push into the sandbox'),
+    } as any,
+    async (args: any) => withScope('write', 'sandbox_push_files', args?.sandbox, async () => textResult(await operations.pushFiles(args, withSandbox(context, args?.sandbox)))),
+  );
+
+  server.tool(
     'sandbox_run_command',
     'Run a shell command inside the sandbox.',
     {

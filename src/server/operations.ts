@@ -1,4 +1,4 @@
-import type { SandboxProvider, SandboxTenantContext } from '../sandbox/types.js';
+import type { SandboxFileEncoding, SandboxFilePushEntry, SandboxProvider, SandboxTenantContext } from '../sandbox/types.js';
 
 const DEFAULT_CONTEXT: SandboxTenantContext = { tenantId: 'default', sandboxName: 'default' };
 
@@ -37,6 +37,22 @@ export function createSandboxOperations(sandbox: SandboxProvider) {
         ok: true,
         path: input.path,
         bytes: Buffer.byteLength(input.content, 'utf8'),
+      };
+    },
+
+    async pullFiles(input: { paths: string[]; encoding?: SandboxFileEncoding }, context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      const encoding = input.encoding ?? 'base64';
+      return {
+        files: await sandbox.pullFiles(context, input.paths, encoding),
+      };
+    },
+
+    async pushFiles(input: { files: SandboxFilePushEntry[] }, context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      const files = await sandbox.pushFiles(context, input.files);
+      return {
+        ok: true,
+        files,
+        bytes: files.reduce((total, file) => total + file.bytes, 0),
       };
     },
 

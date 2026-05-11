@@ -5,7 +5,7 @@ import { Daytona } from '@daytona/sdk';
 
 import type { CommandResult } from './command.js';
 import { ForbiddenError } from '../server/authorization.js';
-import type { SandboxProvider, SandboxStatus, SandboxTenantContext } from './types.js';
+import type { SandboxFileEncoding, SandboxFilePushEntry, SandboxProvider, SandboxPushedFile, SandboxPulledFile, SandboxStatus, SandboxTenantContext } from './types.js';
 
 type ExecuteResponse = {
   exitCode: number;
@@ -20,7 +20,9 @@ type DaytonaSandbox = {
   fs: {
     createFolder(path: string, mode: string): Promise<void>;
     uploadFile(file: Buffer, remotePath: string, timeout?: number): Promise<void>;
+    uploadFiles?(files: Array<{ source: Buffer; destination: string }>, timeout?: number): Promise<void>;
     downloadFile(remotePath: string, timeout?: number): Promise<Buffer>;
+    downloadFiles?(files: Array<{ source: string }>, timeout?: number): Promise<Array<{ source: string; result?: Buffer | string | Uint8Array; error?: string }>>;
   };
   process: {
     executeCommand(
@@ -209,6 +211,45 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     });
   }
 
+  async pullFiles(context: SandboxTenantContext, paths: string[], encoding: SandboxFileEncoding = 'base64'): Promise<SandboxPulledFile[]> {
+    return await this.withSandboxRecovery(context, async () => {
+      const sandbox = await this.requireSandbox(context);
+      const uniquePaths = [...new Set(paths)];
+
+      if (sandbox.fs.downloadFiles) {
+        const results = await sandbox.fs.downloadFiles(uniquePaths.map((source) => ({ source })), 30);
+        return results.map((result) => {
+          if (result.error || result.result == null) throw new Error(result.error || `Failed to download ${result.source}`);
+          return this.formatPulledFile(result.source, Buffer.isBuffer(result.result) ? result.result : Buffer.from(result.result), encoding);
+        });
+      }
+
+      return await Promise.all(uniquePaths.map(async (path) => this.formatPulledFile(path, await sandbox.fs.downloadFile(path, 30), encoding)));
+    });
+  }
+
+  async pushFiles(context: SandboxTenantContext, files: SandboxFilePushEntry[]): Promise<SandboxPushedFile[]> {
+    return await this.withSandboxRecovery(context, async () => {
+      const sandbox = await this.requireSandbox(context);
+      const payloads = files.map((file) => ({ path: file.path, buffer: this.decodePushedFile(file) }));
+      const parents = [...new Set(payloads.map((file) => dirname(file.path)).filter((parent) => parent && parent !== '.'))];
+
+      for (const parent of parents) {
+        await sandbox.fs.createFolder(parent, '755');
+      }
+
+      if (sandbox.fs.uploadFiles) {
+        await sandbox.fs.uploadFiles(payloads.map((file) => ({ source: file.buffer, destination: file.path })), 30);
+      } else {
+        for (const file of payloads) {
+          await sandbox.fs.uploadFile(file.buffer, file.path, 30);
+        }
+      }
+
+      return payloads.map((file) => ({ path: file.path, bytes: file.buffer.byteLength }));
+    });
+  }
+
   async runCommand(context: SandboxTenantContext, command: string): Promise<CommandResult> {
     return await this.withSandboxRecovery(context, async () => {
       const sandbox = await this.requireSandbox(context);
@@ -377,7 +418,18 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     return context.capabilities?.persistenceAllowed !== false;
   }
 
+  private formatPulledFile(path: string, buffer: Buffer, encoding: SandboxFileEncoding): SandboxPulledFile {
+    return {
+      path,
+      content: encoding === 'base64' ? buffer.toString('base64') : buffer.toString('utf8'),
+      encoding,
+      bytes: buffer.byteLength,
+    };
+  }
 
+  private decodePushedFile(file: SandboxFilePushEntry): Buffer {
+    return Buffer.from(file.content, file.encoding === 'base64' ? 'base64' : 'utf8');
+  }
 
   private sandboxName(context: SandboxTenantContext): string {
     return context.sandboxName?.trim() || DEFAULT_SANDBOX_NAME;
