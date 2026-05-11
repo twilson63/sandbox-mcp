@@ -102,6 +102,30 @@ Clear cached state for one tenant+sandbox mapping.
 }
 ```
 
+### `POST /sandbox/pull-files`
+Pull multiple files in one response. `encoding` defaults to `base64` for asset-safe transfer; use `utf8` for text.
+
+```json
+{
+  "sandbox": "crm-prototype",
+  "paths": ["app/public/logo.png", "app/data.json"],
+  "encoding": "base64"
+}
+```
+
+### `POST /sandbox/push-files`
+Push multiple files into the sandbox. Per-file `encoding` defaults to `utf8`; set `base64` for binary assets.
+
+```json
+{
+  "sandbox": "crm-prototype",
+  "files": [
+    { "path": "app/data.json", "content": "{\"ok\":true}" },
+    { "path": "app/public/logo.png", "content": "iVBORw0KGgo=", "encoding": "base64" }
+  ]
+}
+```
+
 ### `POST /sandbox/run-command`
 ```json
 {
@@ -172,6 +196,26 @@ All tools below accept optional `sandbox`. If omitted, `default` is used.
   "sandbox": "crm-prototype",
   "path": "app/index.js",
   "content": "console.log('hello')"
+}
+```
+
+### `sandbox_pull_files`
+```json
+{
+  "sandbox": "crm-prototype",
+  "paths": ["app/public/logo.png", "app/data.json"],
+  "encoding": "base64"
+}
+```
+
+### `sandbox_push_files`
+```json
+{
+  "sandbox": "crm-prototype",
+  "files": [
+    { "path": "app/data.json", "content": "{\"ok\":true}" },
+    { "path": "app/public/logo.png", "content": "iVBORw0KGgo=", "encoding": "base64" }
+  ]
 }
 ```
 

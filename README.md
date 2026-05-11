@@ -19,6 +19,8 @@ Both entrypoints expose the same core operations:
 - `sandbox_list_files`
 - `sandbox_read_file`
 - `sandbox_write_file`
+- `sandbox_pull_files`
+- `sandbox_push_files`
 - `sandbox_run_command`
 - `sandbox_run_app`
 - `sandbox_preview`
@@ -27,6 +29,7 @@ These tools let an agent:
 - create or reuse a Daytona sandbox
 - inspect files
 - edit files
+- pull and push multiple generated files/assets in one call
 - run shell commands
 - start an application in `app/`
 - obtain a preview URL for display in a UX frame
@@ -151,6 +154,26 @@ Optional request body:
 }
 ```
 
+### `POST /sandbox/pull-files`
+```json
+{
+  "sandbox": "crm-prototype",
+  "paths": ["app/public/logo.png", "app/data.json"],
+  "encoding": "base64"
+}
+```
+
+### `POST /sandbox/push-files`
+```json
+{
+  "sandbox": "crm-prototype",
+  "files": [
+    { "path": "app/data.json", "content": "{\"ok\":true}" },
+    { "path": "app/public/logo.png", "content": "iVBORw0KGgo=", "encoding": "base64" }
+  ]
+}
+```
+
 ### `POST /sandbox/run-command`
 ```json
 {
@@ -259,6 +282,36 @@ Write a file into the sandbox.
   "sandbox": "crm-prototype",
   "path": "app/index.js",
   "content": "console.log('hello')"
+}
+```
+
+---
+
+### `sandbox_pull_files`
+Pull multiple files from the sandbox in one call. `encoding` defaults to `base64` for safe binary asset transfer.
+
+**Input:**
+```json
+{
+  "sandbox": "crm-prototype",
+  "paths": ["app/public/logo.png", "app/data.json"],
+  "encoding": "base64"
+}
+```
+
+---
+
+### `sandbox_push_files`
+Push multiple files into the sandbox in one call. Per-file `encoding` defaults to `utf8`; use `base64` for binary assets.
+
+**Input:**
+```json
+{
+  "sandbox": "crm-prototype",
+  "files": [
+    { "path": "app/data.json", "content": "{\"ok\":true}" },
+    { "path": "app/public/logo.png", "content": "iVBORw0KGgo=", "encoding": "base64" }
+  ]
 }
 ```
 

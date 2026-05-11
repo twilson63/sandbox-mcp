@@ -26,9 +26,17 @@ function createFakeSandbox() {
       async uploadFile(file, remotePath) {
         uploads.push({ remotePath, content: file.toString('utf8') });
       },
+      async uploadFiles(files) {
+        calls.push(['uploadFiles', files.map((file) => file.destination)]);
+        for (const file of files) uploads.push({ remotePath: file.destination, content: file.source.toString('utf8') });
+      },
       async downloadFile(remotePath) {
         calls.push(['downloadFile', remotePath]);
         return Buffer.from(`content:${remotePath}`);
+      },
+      async downloadFiles(files) {
+        calls.push(['downloadFiles', files.map((file) => file.source)]);
+        return files.map((file) => ({ source: file.source, result: Buffer.from(`content:${file.source}`) }));
       },
     },
     process: {
@@ -419,6 +427,33 @@ test('file and command helpers use the sandbox', async () => {
   assert.ok(calls.some((entry) => entry[0] === 'executeCommand' && entry[1].includes("find 'app' -type f | sort")));
   assert.ok(calls.some((entry) => entry[0] === 'downloadFile' && entry[1] === 'app/index.js'));
   assert.ok(calls.some((entry) => entry[0] === 'executeCommand' && entry[1] === 'echo hi'));
+});
+
+test('bulk file sync helpers pull and push multiple sandbox files', async () => {
+  const { provider, calls, uploads, folders } = createProvider();
+  await provider.start(DEFAULT_CONTEXT);
+
+  assert.deepEqual(await provider.pullFiles(DEFAULT_CONTEXT, ['app/logo.png', 'app/data.json']), [
+    { path: 'app/logo.png', content: Buffer.from('content:app/logo.png').toString('base64'), encoding: 'base64', bytes: Buffer.byteLength('content:app/logo.png') },
+    { path: 'app/data.json', content: Buffer.from('content:app/data.json').toString('base64'), encoding: 'base64', bytes: Buffer.byteLength('content:app/data.json') },
+  ]);
+
+  assert.deepEqual(await provider.pullFiles(DEFAULT_CONTEXT, ['app/data.json'], 'utf8'), [
+    { path: 'app/data.json', content: 'content:app/data.json', encoding: 'utf8', bytes: Buffer.byteLength('content:app/data.json') },
+  ]);
+
+  assert.deepEqual(await provider.pushFiles(DEFAULT_CONTEXT, [
+    { path: 'app/out.txt', content: 'hello' },
+    { path: 'assets/logo.bin', content: Buffer.from('png').toString('base64'), encoding: 'base64' },
+  ]), [
+    { path: 'app/out.txt', bytes: 5 },
+    { path: 'assets/logo.bin', bytes: 3 },
+  ]);
+
+  assert.deepEqual(folders.slice(-2), [{ path: 'app', mode: '755' }, { path: 'assets', mode: '755' }]);
+  assert.deepEqual(uploads.slice(-2), [{ remotePath: 'app/out.txt', content: 'hello' }, { remotePath: 'assets/logo.bin', content: 'png' }]);
+  assert.ok(calls.some((entry) => entry[0] === 'downloadFiles' && entry[1][0] === 'app/logo.png'));
+  assert.ok(calls.some((entry) => entry[0] === 'uploadFiles' && entry[1][0] === 'app/out.txt'));
 });
 
 test('runApp waits for port and returns signed preview when available', async () => {
