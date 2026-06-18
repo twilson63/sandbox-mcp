@@ -18,6 +18,15 @@ export interface ManagedIdentityStore {
   createKey(input: CreateManagedApiKeyInput): Promise<CreatedManagedApiKey>;
   getKey(keyId: string): Promise<ManagedApiKeyRecord | null>;
   getKeyBySecret(secret: string): Promise<ManagedApiKeyRecord | null>;
+  /**
+   * Return all keys whose stored `keyPrefix` starts with `prefix`.
+   *
+   * Used by the auth path to avoid scanning every key with scrypt: the request
+   * secret's prefix narrows the candidate set, then each candidate is verified
+   * with a timing-safe scrypt compare. Implementations may use a naive scan
+   * (File store) or a prefix index/range scan (LMDB/Postgres).
+   */
+  getKeyByPrefix(prefix: string): Promise<ManagedApiKeyRecord[]>;
   listKeys(accountId: string): Promise<ManagedApiKeyRecord[]>;
   updateKey(keyId: string, patch: UpdateManagedApiKeyInput): Promise<ManagedApiKeyRecord | null>;
   rotateKey(keyId: string): Promise<CreatedManagedApiKey | null>;

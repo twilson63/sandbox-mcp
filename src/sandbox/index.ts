@@ -8,3 +8,12 @@ export function getSandboxProvider(): SandboxProvider {
   provider = new DaytonaSandboxProvider();
   return provider;
 }
+
+export type { SandboxStateStore, SandboxStateEntry } from './stateStore.js';
+export type { LockProvider } from './locking.js';
+export { FileSandboxStateStore } from './fileStateStore.js';
+export { InProcessLockProvider } from './inProcessLock.js';
+export { openLmdbEnv, resolveLmdbPath } from './lmdbEnv.js';
+export { LmdbSandboxStateStore } from './lmdbStateStore.js';
+export { PgSandboxStateStore } from './pgStateStore.js';
+export { PgLockProvider } from './pgLock.js';

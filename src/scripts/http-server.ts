@@ -1,6 +1,15 @@
+import { resolve } from 'node:path';
+
 import { loadEnv } from '../env.js';
-import { FileManagedIdentityStore } from '../management/index.js';
+import { createManagedIdentityStore } from '../management/index.js';
+import { LmdbManagedIdentityStore } from '../management/lmdbStore.js';
+import { PgManagedIdentityStore } from '../management/pgStore.js';
 import { getSandboxProvider } from '../sandbox/index.js';
+import { importLegacyFilesToLmdb } from '../sandbox/lmdbMigrate.js';
+import { importLegacyFilesToPostgres } from '../sandbox/pgMigrate.js';
+import { LmdbSandboxStateStore } from '../sandbox/lmdbStateStore.js';
+import { PgSandboxStateStore } from '../sandbox/pgStateStore.js';
+import { createPgHealthProbe, getSharedPgPool } from '../pg/index.js';
 import { loadApiKeys } from '../server/auth.js';
 import { createHttpServer } from '../server/httpServer.js';
 import { createSandboxOperations } from '../server/operations.js';
@@ -8,19 +17,102 @@ import { defaultLogger, InMemoryTelemetry } from '../server/telemetry.js';
 
 loadEnv();
 
+const env = process.env;
 const sandbox = getSandboxProvider();
 const operations = createSandboxOperations(sandbox);
 const apiKeys = loadApiKeys();
-const managementKey = process.env.SANDBOX_MANAGEMENT_KEY;
-const managedIdentityStore = new FileManagedIdentityStore({ env: process.env });
+const managementKey = env.SANDBOX_MANAGEMENT_KEY;
+const managedIdentityStore = createManagedIdentityStore(env);
 const telemetry = new InMemoryTelemetry();
-const port = Number(process.env.PORT ?? 3000);
-const host = process.env.HOST ?? '0.0.0.0';
+const port = Number(env.PORT ?? 3000);
+const host = env.HOST ?? '0.0.0.0';
+
+async function maybeMigrateToLmdb() {
+  if (env.STATE_BACKEND?.trim() !== 'lmdb') return;
+  if (!(managedIdentityStore instanceof LmdbManagedIdentityStore)) return;
+
+  // The provider and this store share the cached LMDB env + named DB
+  // (`sandbox-state`), so writes here are visible to the provider's reads.
+  const stateStore = new LmdbSandboxStateStore({ env });
+
+  const result = await importLegacyFilesToLmdb(
+    stateStore,
+    managedIdentityStore,
+    {
+      stateFilePath: resolveLegacyStateFilePath(env),
+      managedFilePath: resolveLegacyManagedFilePath(env),
+    },
+  );
+
+  if (!result.skipped) {
+    defaultLogger({
+      level: 'info',
+      event: 'lmdb.migration',
+
+      importedSandboxes: result.importedSandboxes,
+      importedAccounts: result.importedAccounts,
+      importedKeys: result.importedKeys,
+    });
+  }
+}
+
+async function maybeMigrateToPostgres() {
+  if (env.STATE_BACKEND?.trim() !== 'postgres') return;
+  if (!(managedIdentityStore instanceof PgManagedIdentityStore)) return;
+
+  // The provider, lock provider, and this store share the cached `pg.Pool`, so
+  // writes here are visible to every replica's reads. Self-migration runs on
+  // first use; ensureReady is a no-op after the first call.
+  const pool = getSharedPgPool(env);
+  await managedIdentityStore.ready();
+  const stateStore = new PgSandboxStateStore({ pool, autoMigrate: true });
+
+  const result = await importLegacyFilesToPostgres(
+    stateStore,
+    managedIdentityStore,
+    {
+      stateFilePath: resolveLegacyStateFilePath(env),
+      managedFilePath: resolveLegacyManagedFilePath(env),
+    },
+  );
+
+  if (!result.skipped) {
+    defaultLogger({
+      level: 'info',
+      event: 'postgres.migration',
+      importedSandboxes: result.importedSandboxes,
+      importedAccounts: result.importedAccounts,
+      importedKeys: result.importedKeys,
+    });
+  }
+}
+
+function resolveBackendHealthProbe() {
+  if (env.STATE_BACKEND?.trim() !== 'postgres') return undefined;
+  return createPgHealthProbe(getSharedPgPool(env));
+}
+
+function resolveLegacyStateFilePath(env: Record<string, string | undefined>): string | undefined {
+  const explicit = env.SANDBOX_STATE_FILE?.trim();
+  if (explicit) return resolve(explicit);
+  const dir = env.SANDBOX_STATE_DIR?.trim();
+  return dir ? resolve(dir, 'sandbox-state.json') : undefined;
+}
+
+function resolveLegacyManagedFilePath(env: Record<string, string | undefined>): string | undefined {
+  const explicit = env.MANAGED_API_KEYS_FILE?.trim();
+  if (explicit) return resolve(explicit);
+  const dir = env.MANAGED_API_KEYS_DIR?.trim() ?? env.SANDBOX_STATE_DIR?.trim();
+  return dir ? resolve(dir, 'managed-api-keys.json') : undefined;
+}
 
 async function main() {
   if (apiKeys.length === 0) {
     console.warn('sandbox-mcp warning: no API keys configured yet; only /health will be usable until SANDBOX_API_KEYS or SANDBOX_API_KEYS_JSON is set.');
   }
+
+  await maybeMigrateToLmdb();
+  await maybeMigrateToPostgres();
 
   const server = createHttpServer({
     operations,
@@ -30,6 +122,7 @@ async function main() {
     onAuditEvent: (event) => defaultLogger({ level: 'info', event: 'audit.event', transport: 'management', ...event }),
     telemetry,
     logger: defaultLogger,
+    healthProbe: resolveBackendHealthProbe(),
   });
   server.listen(port, host, () => {
     console.log(`sandbox-mcp HTTP server listening on http://${host}:${port}`);

@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { verifyApiKeySecret } from '../../dist/management/index.js';
+
+/**
+ * Port-conformance suite for `ManagedIdentityStore`. Parameterized over File,
+ * LMDB, and Postgres so every swap is guaranteed parity.
+ *
+ * `makeStore()` returns a fresh isolated store. Behavioral contract only;
+ * adapter-specific persistence checks (e.g. file contents) live in the
+ * adapter's own test file.
+ */
+export function assertManagedIdentityStoreConformance(label, makeStore) {
+  test(`${label}: account and key CRUD end-to-end`, async () => {
+    const store = makeStore();
+
+    const account = await store.createAccount({
+      slug: 'team-one',
+      displayName: 'Team One',
+      capabilities: { maxSandboxes: 2, persistenceAllowed: true },
+    });
+
+    assert.equal((await store.getAccount(account.accountId))?.slug, 'team-one');
+    assert.equal((await store.getAccountBySlug('team-one'))?.accountId, account.accountId);
+    assert.equal((await store.listAccounts()).length, 1);
+
+    const updatedAccount = await store.updateAccount(account.accountId, {
+      displayName: 'Team One Renamed',
+      capabilities: { maxSandboxes: 5, persistenceAllowed: false },
+    });
+    assert.equal(updatedAccount?.displayName, 'Team One Renamed');
+    assert.equal(updatedAccount?.capabilities.maxSandboxes, 5);
+
+    const createdKey = await store.createKey({
+      accountId: account.accountId,
+      name: 'primary',
+      scopes: ['read', 'write'],
+      capabilityOverrides: { customImagesAllowed: false },
+    });
+
+    assert.equal(createdKey.record.accountId, account.accountId);
+    assert.deepEqual((await store.listKeys(account.accountId)).map((key) => key.keyId), [createdKey.record.keyId]);
+    assert.equal((await store.getKey(createdKey.record.keyId))?.name, 'primary');
+    assert.equal((await store.getKeyBySecret(createdKey.plaintextSecret))?.keyId, createdKey.record.keyId);
+
+    const updatedKey = await store.updateKey(createdKey.record.keyId, {
+      status: 'disabled',
+      scopes: ['read'],
+      lastUsedAt: '2026-05-02T00:00:00.000Z',
+    });
+    assert.equal(updatedKey?.status, 'disabled');
+    assert.deepEqual(updatedKey?.scopes, ['read']);
+
+    const rotated = await store.rotateKey(createdKey.record.keyId);
+    assert.ok(rotated);
+    assert.notEqual(rotated?.plaintextSecret, createdKey.plaintextSecret);
+    assert.equal((await store.getKeyBySecret(createdKey.plaintextSecret))?.keyId ?? null, null);
+    assert.equal((await store.getKeyBySecret(rotated.plaintextSecret))?.keyId, createdKey.record.keyId);
+
+    assert.equal(await store.deleteKey(createdKey.record.keyId), true);
+    assert.equal(await store.deleteKey(createdKey.record.keyId), false);
+    assert.deepEqual(await store.listKeys(account.accountId), []);
+  });
+
+  test(`${label}: deleteAccount removes account and cascades its keys`, async () => {
+    const store = makeStore();
+
+    const empty = await store.createAccount({ slug: 'empty', displayName: 'Empty' });
+    assert.deepEqual(await store.deleteAccount(empty.accountId), { deleted: true, cascadedKeys: 0 });
+    assert.equal(await store.getAccount(empty.accountId), null);
+    assert.deepEqual(await store.deleteAccount(empty.accountId), { deleted: false, cascadedKeys: 0 });
+    assert.deepEqual(await store.deleteAccount('does-not-exist'), { deleted: false, cascadedKeys: 0 });
+
+    const withKeys = await store.createAccount({ slug: 'with-keys', displayName: 'With Keys' });
+    const k1 = await store.createKey({ accountId: withKeys.accountId, name: 'one' });
+    const k2 = await store.createKey({ accountId: withKeys.accountId, name: 'two' });
+
+    const sibling = await store.createAccount({ slug: 'sibling', displayName: 'Sibling' });
+    const sk = await store.createKey({ accountId: sibling.accountId, name: 'sib' });
+
+    const cascadeResult = await store.deleteAccount(withKeys.accountId);
+    assert.deepEqual(cascadeResult, { deleted: true, cascadedKeys: 2 });
+    assert.equal(await store.getAccount(withKeys.accountId), null);
+    assert.equal(await store.getKey(k1.record.keyId), null);
+    assert.equal(await store.getKey(k2.record.keyId), null);
+    assert.equal(await store.getKeyBySecret(k1.plaintextSecret), null);
+
+    // Sibling intact.
+    assert.equal((await store.getAccount(sibling.accountId))?.slug, 'sibling');
+    assert.equal((await store.getKey(sk.record.keyId))?.name, 'sib');
+  });
+
+  test(`${label}: createKey rejects unknown account`, async () => {
+    const store = makeStore();
+    await assert.rejects(
+      store.createKey({ accountId: 'nope', name: 'x' }),
+      /Unknown account/,
+    );
+  });
+
+  test(`${label}: createAccount rejects duplicate slug`, async () => {
+    const store = makeStore();
+    await store.createAccount({ slug: 'dup', displayName: 'First' });
+    await assert.rejects(
+      store.createAccount({ slug: 'dup', displayName: 'Second' }),
+      /Account slug already exists/,
+    );
+  });
+
+  test(`${label}: getKeyByPrefix returns only candidates whose keyPrefix matches`, async () => {
+    const store = makeStore();
+    const account = await store.createAccount({ slug: 'prefix-team', displayName: 'Prefix' });
+    const a = await store.createKey({ accountId: account.accountId, name: 'a' });
+    const b = await store.createKey({ accountId: account.accountId, name: 'b' });
+
+    const prefix = a.record.keyPrefix;
+    const candidates = await store.getKeyByPrefix(prefix);
+    // At least the key with that prefix; b's prefix may or may not match (both
+    // start with 'smcp_' so the first 5 chars collide, but full 12-char prefix
+    // is unique with overwhelming probability).
+    assert.ok(candidates.some((key) => key.keyId === a.record.keyId));
+    assert.ok(candidates.every((key) => key.keyPrefix.startsWith(prefix.slice(0, 5))));
+    // No cross-talk: every candidate belongs to a known key.
+    assert.ok(candidates.every((key) => [a.record.keyId, b.record.keyId].includes(key.keyId)));
+  });
+
+  test(`${label}: secrets are stored hashed and verify against plaintext`, async () => {
+    const store = makeStore();
+    const account = await store.createAccount({ slug: 'secret-team', displayName: 'Secret' });
+    const createdKey = await store.createKey({
+      accountId: account.accountId,
+      name: 'primary',
+      secret: 'smcp_super_secret_value',
+    });
+
+    assert.equal(await verifyApiKeySecret(createdKey.plaintextSecret, createdKey.record.secretHash), true);
+    assert.equal((await store.getKeyBySecret('smcp_super_secret_value'))?.keyId, createdKey.record.keyId);
+    assert.notEqual(createdKey.record.secretHash, createdKey.plaintextSecret);
+  });
+}

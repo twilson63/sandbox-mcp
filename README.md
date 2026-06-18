@@ -78,7 +78,7 @@ Content-Type: application/json
 ### `GET /health`
 Health check. Does not require auth.
 
-Returns `200` even before the service is fully configured so hosted platforms can keep the app alive long enough for dashboard-based env setup.
+Returns `200` even before the service is fully configured so hosted platforms can keep the app alive long enough for dashboard-based env setup. When `STATE_BACKEND=postgres`, the response includes a `backend` object reporting Postgres reachability.
 
 Example response before API keys are configured:
 
@@ -86,9 +86,11 @@ Example response before API keys are configured:
 {
   "ok": true,
   "configured": false,
+  "commit": "unknown",
   "auth": {
     "apiKeysConfigured": 0
-  }
+  },
+  "backend": null
 }
 ```
 
@@ -395,6 +397,21 @@ Notes:
 - `SANDBOX_STATE_DIR` enables persistence of tenant sandbox ids across restarts
 - stale persisted sandbox ids are automatically cleared when Daytona reports recoverable auth/not-found/archive errors
 - if no sandbox API keys are configured yet, the server still starts and `/health` returns `200`, but protected sandbox routes return `503` until configuration is completed
+
+### State backend (`STATE_BACKEND`)
+
+Durable state (tenant↔sandbox mappings, managed accounts/keys) lives behind a
+ports & adapters boundary. Select the backend with `STATE_BACKEND`:
+
+| Backend | Value | Store | Scale |
+|---|---|---|---|
+| File (default) | `file` or unset | JSON on disk | single-node |
+| LMDB | `lmdb` | memory-mapped embedded KV | single-node, fast |
+| Postgres | `postgres` | networked relational DB | **multi-replica** |
+
+- `STATE_BACKEND=lmdb` uses `LMDB_PATH` or `${SANDBOX_STATE_DIR}/sandbox-state.lmdb`.
+- `STATE_BACKEND=postgres` uses `DATABASE_URL` (or `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`). The schema self-migrates on boot; `/health` reports DB reachability. Legacy file/LMDB state is imported once on first boot when the target is empty.
+- Only Postgres unlocks horizontal scale: multiple replicas share one DB, lifecycle ops are serialized across replicas via Postgres advisory locks, and quota counts are SQL queries (never an in-memory cache). With `postgres`, the persistent disk is not required.
 
 ## Local development
 

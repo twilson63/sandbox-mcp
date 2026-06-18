@@ -70,6 +70,7 @@ test('health and metrics endpoints are public', async (t) => {
     configured: true,
     commit: 'unknown',
     auth: { apiKeysConfigured: 1 },
+    backend: null,
   });
 
   const metrics = await fetch(`${baseUrl}/metrics`);
@@ -108,6 +109,7 @@ test('unconfigured server still passes health but blocks protected routes', asyn
     configured: false,
     commit: 'unknown',
     auth: { apiKeysConfigured: 0 },
+    backend: null,
   });
 
   const protectedResponse = await fetch(`${baseUrl}/sandbox/status`);

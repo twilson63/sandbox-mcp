@@ -28,3 +28,10 @@ services:
         sync: false
       - key: SANDBOX_MANAGEMENT_KEY
         sync: false
+      # Horizontal scale: set STATE_BACKEND=postgres and DATABASE_URL to run
+      # multiple replicas behind the LB sharing one Postgres. With postgres,
+      # the persistent disk below is not required for sandbox state.
+      - key: STATE_BACKEND
+        sync: false
+      - key: DATABASE_URL
+        sync: false

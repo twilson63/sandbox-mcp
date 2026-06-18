@@ -118,9 +118,14 @@ export class FileManagedIdentityStore implements ManagedIdentityStore {
   async getKeyBySecret(secret: string): Promise<ManagedApiKeyRecord | null> {
     const store = this.readStore();
     for (const key of store.keys) {
-      if (verifyApiKeySecret(secret, key.secretHash)) return key;
+      if (await verifyApiKeySecret(secret, key.secretHash)) return key;
     }
     return null;
+  }
+
+  async getKeyByPrefix(prefix: string): Promise<ManagedApiKeyRecord[]> {
+    if (!prefix) return [];
+    return this.readStore().keys.filter((key) => key.keyPrefix.startsWith(prefix));
   }
 
   async listKeys(accountId: string): Promise<ManagedApiKeyRecord[]> {

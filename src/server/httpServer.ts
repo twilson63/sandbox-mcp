@@ -19,9 +19,22 @@ export type HttpServerOptions = {
   onAuditEvent?: (event: AuditEvent) => void;
   telemetry?: InMemoryTelemetry;
   logger?: (event: LogEvent) => void;
+  /** Optional backend reachability probe surfaced on GET /health. */
+  healthProbe?: () => Promise<{ backend: string; ok: boolean; error?: string }>;
 };
 
 class ServiceUnavailableError extends Error {}
+
+async function probeBackend(
+  healthProbe: (() => Promise<{ backend: string; ok: boolean; error?: string }>) | undefined,
+): Promise<{ backend: string; ok: boolean; error?: string } | null> {
+  if (!healthProbe) return null;
+  try {
+    return await healthProbe();
+  } catch (error) {
+    return { backend: 'unknown', ok: false, error: error instanceof Error ? error.message : 'health probe failed' };
+  }
+}
 
 export function createHttpServer(options: HttpServerOptions): Server {
   const { operations, apiKeys } = options;
@@ -38,7 +51,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
   });
 
   const routes: Record<string, { scopes?: Scope[]; handler: (body: any, context: SandboxTenantContext) => Promise<unknown> }> = {
-    'GET /health': { handler: async () => ({ ok: true, configured: isConfigured, commit: process.env.BUILD_COMMIT ?? process.env.RENDER_GIT_COMMIT ?? 'unknown', auth: { apiKeysConfigured: apiKeys.length } }) },
+    'GET /health': { handler: async () => ({ ok: true, configured: isConfigured, commit: process.env.BUILD_COMMIT ?? process.env.RENDER_GIT_COMMIT ?? 'unknown', auth: { apiKeysConfigured: apiKeys.length }, backend: await probeBackend(options.healthProbe) }) },
     'GET /metrics': { handler: async () => telemetry.getSnapshot() },
     'GET /sandbox/status': { scopes: ['read'], handler: async (_body, context) => await operations.status(context) },
     'POST /sandbox/start': { scopes: ['write'], handler: async (_body, context) => await operations.start(context) },

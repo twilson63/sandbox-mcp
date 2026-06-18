@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 
 import type { ManagedIdentityStore } from '../management/storage.js';
+import { apiKeyPrefix, verifyApiKeySecret } from '../management/secrets.js';
 import type { CapabilitySet } from '../management/types.js';
 import { mergeCapabilities } from './authorization.js';
 
@@ -76,17 +77,25 @@ export async function authenticateSandboxRequest(
   }
 
   if (managedIdentityStore) {
-    const managedKey = await managedIdentityStore.getKeyBySecret(parsed.token);
-    if (managedKey && managedKey.status === 'active') {
-      const account = await managedIdentityStore.getAccount(managedKey.accountId);
+    // Prefix-indexed auth: derive the key prefix from the presented secret and
+    // ask the store only for candidates whose stored keyPrefix matches, then
+    // timing-safe scrypt-verify each candidate. No all-keys scan, no
+    // synchronous scrypt on the request path.
+    const prefix = apiKeyPrefix(parsed.token);
+    const candidates = await managedIdentityStore.getKeyByPrefix(prefix);
+    for (const candidate of candidates) {
+      if (candidate.status !== 'active') continue;
+      if (!(await verifyApiKeySecret(parsed.token, candidate.secretHash))) continue;
+
+      const account = await managedIdentityStore.getAccount(candidate.accountId);
       if (account && account.status === 'active') {
         return {
           ok: true,
           apiKey: {
             name: account.slug,
             key: parsed.token,
-            scopes: managedKey.scopes,
-            capabilities: mergeCapabilities(account.capabilities, managedKey.capabilityOverrides),
+            scopes: candidate.scopes,
+            capabilities: mergeCapabilities(account.capabilities, candidate.capabilityOverrides),
           },
         };
       }
