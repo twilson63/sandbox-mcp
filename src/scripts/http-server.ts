@@ -9,7 +9,7 @@ import { importLegacyFilesToLmdb } from '../sandbox/lmdbMigrate.js';
 import { importLegacyFilesToPostgres, importLmdbToPostgres } from '../sandbox/pgMigrate.js';
 import { LmdbSandboxStateStore } from '../sandbox/lmdbStateStore.js';
 import { PgSandboxStateStore } from '../sandbox/pgStateStore.js';
-import { createPgHealthProbe, getSharedPgPool } from '../pg/index.js';
+import { createPgHealthProbe, getSharedPgPool, PgAuditEventStore } from '../pg/index.js';
 import { loadApiKeys } from '../server/auth.js';
 import { createHttpServer } from '../server/httpServer.js';
 import { createSandboxOperations } from '../server/operations.js';
@@ -100,6 +100,12 @@ function resolveBackendHealthProbe() {
   return createPgHealthProbe(getSharedPgPool(env));
 }
 
+function resolveAuditEventStore() {
+  // Only Postgres persists audit events today; file/lmdb stay log-only.
+  if (env.STATE_BACKEND?.trim() !== 'postgres') return undefined;
+  return new PgAuditEventStore({ pool: getSharedPgPool(env) });
+}
+
 function resolveLegacyStateFilePath(env: Record<string, string | undefined>): string | undefined {
   const explicit = env.SANDBOX_STATE_FILE?.trim();
   if (explicit) return resolve(explicit);
@@ -122,12 +128,28 @@ async function main() {
   await maybeMigrateToLmdb();
   await maybeMigrateToPostgres();
 
+  const auditEventStore = resolveAuditEventStore();
   const server = createHttpServer({
     operations,
     apiKeys,
     managementKey,
     managedIdentityStore,
-    onAuditEvent: (event) => defaultLogger({ level: 'info', event: 'audit.event', transport: 'management', ...event }),
+    onAuditEvent: (event) => {
+      defaultLogger({ level: 'info', event: 'audit.event', transport: 'management', ...event });
+      // Fire-and-forget: a persistence failure must never break the audited
+      // request, so failures are logged and swallowed.
+      if (auditEventStore) {
+        void auditEventStore.record(event).catch((error) =>
+          defaultLogger({
+            level: 'warn',
+            event: 'audit.persist_failed',
+            transport: 'management',
+            requestId: event.requestId,
+            error: error instanceof Error ? error.message : 'audit persist failed',
+          }),
+        );
+      }
+    },
     telemetry,
     logger: defaultLogger,
     healthProbe: resolveBackendHealthProbe(),
