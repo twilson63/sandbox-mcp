@@ -80,46 +80,61 @@ export const MIGRATIONS: Migration[] = [
   },
 ];
 
+const MIGRATION_LOCK_KEY = 'sandbox-mcp:migrations';
+
 /**
  * Apply all pending migrations in order, each in its own transaction. Safe to
- * call from every replica on boot. Returns the ids applied this run.
+ * call from every replica on boot: the whole run is guarded by a session-level
+ * Postgres advisory lock so that N replicas booting concurrently against the
+ * same DB do not race on `schema_migrations` (which would make one fail with a
+ * PK unique violation). The first replica migrates; siblings block on the
+ * lock, then see the rows already applied and no-op. Returns the ids applied
+ * by this call.
  */
 export async function runMigrations(pool: PgPool): Promise<string[]> {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      id TEXT PRIMARY KEY,
-      applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    );
-  `);
+  const conn = await pool.connect();
+  try {
+    // Session-level lock (not xact): held across the multiple transactions
+    // below, released explicitly in `finally`. pglite is single-connection so
+    // this is a no-op serialization there; the value is on real multi-replica PG.
+    await conn.query(`SELECT pg_advisory_lock(hashtext($1))`, [MIGRATION_LOCK_KEY]);
 
-  const applied = await pool.query<{ id: string }>(`SELECT id FROM schema_migrations`);
-  const done = new Set(applied.rows.map((row) => row.id));
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        id TEXT PRIMARY KEY,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    `);
 
-  const newlyApplied: string[] = [];
-  for (const migration of MIGRATIONS) {
-    if (done.has(migration.id)) continue;
-    const conn = await pool.connect();
-    try {
-      await conn.query('BEGIN');
-      // Drivers differ on multi-statement queries: `pg` allows them on the
-      // simple protocol, but pglite (and parameterized `pg` queries) reject
-      // "multiple commands into a prepared statement". Splitting on `;` and
-      // executing each statement individually works uniformly. Our DDL has no
-      // `;` inside string literals or comments, so a plain split is safe.
-      for (const stmt of splitStatements(migration.appliedSql)) {
-        await conn.query(stmt);
+    const applied = await conn.query<{ id: string }>(`SELECT id FROM schema_migrations`);
+    const done = new Set(applied.rows.map((row) => row.id));
+
+    const newlyApplied: string[] = [];
+    for (const migration of MIGRATIONS) {
+      if (done.has(migration.id)) continue;
+      try {
+        await conn.query('BEGIN');
+        // Drivers differ on multi-statement queries: `pg` allows them on the
+        // simple protocol, but pglite (and parameterized `pg` queries) reject
+        // "multiple commands into a prepared statement". Splitting on `;` and
+        // executing each statement individually works uniformly. Our DDL has no
+        // `;` inside string literals or comments, so a plain split is safe.
+        for (const stmt of splitStatements(migration.appliedSql)) {
+          await conn.query(stmt);
+        }
+        await conn.query(`INSERT INTO schema_migrations (id) VALUES ($1)`, [migration.id]);
+        await conn.query('COMMIT');
+        newlyApplied.push(migration.id);
+      } catch (error) {
+        await conn.query('ROLLBACK').catch(() => undefined);
+        throw error;
       }
-      await conn.query(`INSERT INTO schema_migrations (id) VALUES ($1)`, [migration.id]);
-      await conn.query('COMMIT');
-      newlyApplied.push(migration.id);
-    } catch (error) {
-      await conn.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      conn.release();
     }
+    return newlyApplied;
+  } finally {
+    await conn.query(`SELECT pg_advisory_unlock(hashtext($1))`, [MIGRATION_LOCK_KEY]).catch(() => undefined);
+    conn.release();
   }
-  return newlyApplied;
 }
 
 function splitStatements(sql: string): string[] {

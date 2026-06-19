@@ -410,7 +410,7 @@ ports & adapters boundary. Select the backend with `STATE_BACKEND`:
 | Postgres | `postgres` | networked relational DB | **multi-replica** |
 
 - `STATE_BACKEND=lmdb` uses `LMDB_PATH` or `${SANDBOX_STATE_DIR}/sandbox-state.lmdb`.
-- `STATE_BACKEND=postgres` uses `DATABASE_URL` (or `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`). The schema self-migrates on boot; `/health` reports DB reachability. Legacy file/LMDB state is imported once on first boot when the target is empty.
+- `STATE_BACKEND=postgres` uses `DATABASE_URL` (or `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`). The schema self-migrates on boot (guarded by a Postgres advisory lock so concurrent replicas don't race); `/health` reports DB reachability. Legacy file/LMDB state is imported once on first boot when the target is empty. For Render and other managed Postgres, enable SSL with `PGSSL=true` (or `PGSSLMODE=require`); an `ssl`/`sslmode` query param on `DATABASE_URL` is also honored.
 - Only Postgres unlocks horizontal scale: multiple replicas share one DB, lifecycle ops are serialized across replicas via Postgres advisory locks, and quota counts are SQL queries (never an in-memory cache). With `postgres`, the persistent disk is not required.
 
 ## Local development
