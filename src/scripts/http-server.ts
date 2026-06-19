@@ -6,7 +6,7 @@ import { LmdbManagedIdentityStore } from '../management/lmdbStore.js';
 import { PgManagedIdentityStore } from '../management/pgStore.js';
 import { getSandboxProvider } from '../sandbox/index.js';
 import { importLegacyFilesToLmdb } from '../sandbox/lmdbMigrate.js';
-import { importLegacyFilesToPostgres } from '../sandbox/pgMigrate.js';
+import { importLegacyFilesToPostgres, importLmdbToPostgres } from '../sandbox/pgMigrate.js';
 import { LmdbSandboxStateStore } from '../sandbox/lmdbStateStore.js';
 import { PgSandboxStateStore } from '../sandbox/pgStateStore.js';
 import { createPgHealthProbe, getSharedPgPool } from '../pg/index.js';
@@ -67,19 +67,27 @@ async function maybeMigrateToPostgres() {
   await managedIdentityStore.ready();
   const stateStore = new PgSandboxStateStore({ pool, autoMigrate: true });
 
-  const result = await importLegacyFilesToPostgres(
-    stateStore,
-    managedIdentityStore,
-    {
-      stateFilePath: resolveLegacyStateFilePath(env),
-      managedFilePath: resolveLegacyManagedFilePath(env),
-    },
-  );
+  // Source: legacy JSON files (default) or an existing LMDB store. The lmdb
+  // path closes the missing lmdb -> postgres transition for deployments that
+  // went file -> lmdb first. Both importers are idempotent (skip if Postgres
+  // already holds data), so concurrent booting replicas converge.
+  const importSource = env.POSTGRES_IMPORT_SOURCE?.trim().toLowerCase();
+  const result =
+    importSource === 'lmdb'
+      ? await importLmdbToPostgres(stateStore, managedIdentityStore, {
+          stateStore: new LmdbSandboxStateStore({ env }),
+          identityStore: new LmdbManagedIdentityStore({ env }),
+        })
+      : await importLegacyFilesToPostgres(stateStore, managedIdentityStore, {
+          stateFilePath: resolveLegacyStateFilePath(env),
+          managedFilePath: resolveLegacyManagedFilePath(env),
+        });
 
   if (!result.skipped) {
     defaultLogger({
       level: 'info',
       event: 'postgres.migration',
+      source: importSource === 'lmdb' ? 'lmdb' : 'file',
       importedSandboxes: result.importedSandboxes,
       importedAccounts: result.importedAccounts,
       importedKeys: result.importedKeys,

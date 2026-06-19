@@ -1,7 +1,10 @@
 import { existsSync } from 'node:fs';
 
 import type { SandboxStateStore } from './stateStore.js';
+import type { LmdbSandboxStateStore } from './lmdbStateStore.js';
+import type { LmdbManagedIdentityStore } from '../management/lmdbStore.js';
 import type { PgManagedIdentityStore } from '../management/pgStore.js';
+import type { ManagedApiKeyRecord } from '../management/types.js';
 import {
   parseLegacyStateFileFromDisk,
   parseLegacyManagedFileFromDisk,
@@ -65,4 +68,51 @@ export async function importLegacyFilesToPostgres(
   }
 
   return { skipped: false, importedSandboxes, importedAccounts, importedKeys };
+}
+
+export type LmdbImportSource = {
+  stateStore: LmdbSandboxStateStore;
+  identityStore: LmdbManagedIdentityStore;
+};
+
+/**
+ * One-time import of existing LMDB state into Postgres, with idempotent
+ * behavior: if the Postgres stores already hold any data, the import is
+ * skipped so re-running never duplicates.
+ *
+ * Closes the missing lmdb -> postgres transition (the plan's cross-cutting
+ * "idempotent importer per backend transition" gotcha). Safe for multiple
+ * replicas: skip-if-non-empty plus `importRaw`'s `ON CONFLICT … DO UPDATE`
+ * converge without duplicating rows.
+ */
+export async function importLmdbToPostgres(
+  pgStateStore: SandboxStateStore,
+  pgIdentityStore: PgManagedIdentityStore,
+  source: LmdbImportSource,
+): Promise<PgMigrationResult> {
+  const existingState = await pgStateStore.listAll();
+  const existingAccounts = await pgIdentityStore.listAccounts();
+  if (existingState.length > 0 || existingAccounts.length > 0) {
+    return { skipped: true, importedSandboxes: 0, importedAccounts: 0, importedKeys: 0 };
+  }
+
+  let importedSandboxes = 0;
+  for (const entry of await source.stateStore.listAll()) {
+    await pgStateStore.setSandboxId(entry.tenantId, entry.sandboxName, entry.sandboxId);
+    importedSandboxes += 1;
+  }
+
+  const accounts = await source.identityStore.listAccounts();
+  const keys: ManagedApiKeyRecord[] = [];
+  for (const account of accounts) {
+    keys.push(...(await source.identityStore.listKeys(account.accountId)));
+  }
+  const identityResult = await pgIdentityStore.importRaw({ accounts, keys });
+
+  return {
+    skipped: false,
+    importedSandboxes,
+    importedAccounts: identityResult.accounts,
+    importedKeys: identityResult.keys,
+  };
 }
