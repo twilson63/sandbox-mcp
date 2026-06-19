@@ -39,6 +39,8 @@ test('stdio MCP server initializes, lists tools, and handles sandbox_status', as
   const toolNames = toolsResult.tools.map((tool) => tool.name).sort();
 
   assert.deepEqual(toolNames, [
+    'sandbox_archive',
+    'sandbox_destroy',
     'sandbox_list_files',
     'sandbox_preview',
     'sandbox_pull_files',

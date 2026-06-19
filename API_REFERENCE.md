@@ -69,13 +69,19 @@ Start or reuse a sandbox.
 If `sandbox` is omitted, `default` is used.
 
 ### `POST /sandbox/reset`
-Clear cached state for one tenant+sandbox mapping.
+Clear cached state for one tenant+sandbox mapping. Does not delete the Daytona workspace; use `POST /sandbox/destroy` to tear it down.
 
 ```json
 {
   "sandbox": "crm-prototype"
 }
 ```
+
+### `POST /sandbox/destroy`
+Delete the Daytona workspace for this tenant/sandbox and clear local state (reclaims the remote sandbox). Idempotent. Requires `write` scope.
+
+### `POST /sandbox/archive`
+Archive the Daytona workspace for this tenant/sandbox and clear local state (lighter than destroy; recoverable on the Daytona side). Idempotent. Requires `write` scope.
 
 ### `POST /sandbox/list-files`
 ```json
@@ -168,6 +174,20 @@ All tools below accept optional `sandbox`. If omitted, `default` is used.
 ```
 
 ### `sandbox_reset`
+```json
+{
+  "sandbox": "crm-prototype"
+}
+```
+
+### `sandbox_destroy`
+```json
+{
+  "sandbox": "crm-prototype"
+}
+```
+
+### `sandbox_archive`
 ```json
 {
   "sandbox": "crm-prototype"

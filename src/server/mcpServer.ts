@@ -36,9 +36,23 @@ export function createMcpServer(
 
   server.tool(
     'sandbox_reset',
-    'Clear cached sandbox state so the next start creates or re-resolves a fresh sandbox.',
+    'Clear cached sandbox state so the next start creates or re-resolves a fresh sandbox. Does NOT delete the Daytona workspace; use sandbox_destroy to tear it down.',
     { sandbox: z.string().optional().describe('Optional sandbox name, defaults to default') } as any,
     async (args: any) => withScope('write', 'sandbox_reset', args?.sandbox, async () => textResult(await operations.reset(withSandbox(context, args?.sandbox)))),
+  );
+
+  server.tool(
+    'sandbox_destroy',
+    'Delete the Daytona sandbox for this tenant/sandbox and clear local state. Reclaims the remote workspace. Idempotent.',
+    { sandbox: z.string().optional().describe('Optional sandbox name, defaults to default') } as any,
+    async (args: any) => withScope('write', 'sandbox_destroy', args?.sandbox, async () => textResult(await operations.destroy(withSandbox(context, args?.sandbox)))),
+  );
+
+  server.tool(
+    'sandbox_archive',
+    'Archive the Daytona sandbox for this tenant/sandbox and clear local state. Lighter than destroy; the workspace stays recoverable on the Daytona side. Idempotent.',
+    { sandbox: z.string().optional().describe('Optional sandbox name, defaults to default') } as any,
+    async (args: any) => withScope('write', 'sandbox_archive', args?.sandbox, async () => textResult(await operations.archive(withSandbox(context, args?.sandbox)))),
   );
 
   server.tool(

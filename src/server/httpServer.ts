@@ -56,6 +56,8 @@ export function createHttpServer(options: HttpServerOptions): Server {
     'GET /sandbox/status': { scopes: ['read'], handler: async (_body, context) => await operations.status(context) },
     'POST /sandbox/start': { scopes: ['write'], handler: async (_body, context) => await operations.start(context) },
     'POST /sandbox/reset': { scopes: ['write'], handler: async (_body, context) => await operations.reset(context) },
+    'POST /sandbox/destroy': { scopes: ['write'], handler: async (_body, context) => await operations.destroy(context) },
+    'POST /sandbox/archive': { scopes: ['write'], handler: async (_body, context) => await operations.archive(context) },
     'POST /sandbox/list-files': { scopes: ['read'], handler: async (body, context) => await operations.listFiles(body ?? {}, context) },
     'POST /sandbox/read-file': { scopes: ['read'], handler: async (body, context) => await operations.readFile({ path: requireString(body, 'path') }, context) },
     'POST /sandbox/write-file': {

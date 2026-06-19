@@ -16,6 +16,8 @@ Both entrypoints expose the same core operations:
 - `sandbox_start`
 - `sandbox_status`
 - `sandbox_reset`
+- `sandbox_destroy`
+- `sandbox_archive`
 - `sandbox_list_files`
 - `sandbox_read_file`
 - `sandbox_write_file`
@@ -121,7 +123,7 @@ If omitted, the sandbox name defaults to `default` for the authenticated client 
 If the persisted Daytona sandbox reference is stale, archived, or no longer authorized, the service now clears that cached state and creates a fresh sandbox automatically.
 
 ### `POST /sandbox/reset`
-Clear cached sandbox state. The next `sandbox/start` will create or re-resolve a fresh Daytona sandbox.
+Clear cached sandbox state. The next `sandbox/start` will create or re-resolve a fresh Daytona sandbox. This does **not** delete the Daytona workspace; use `sandbox/destroy` to tear it down and reclaim the remote resource.
 
 Optional request body:
 
@@ -130,6 +132,12 @@ Optional request body:
   "sandbox": "crm-prototype"
 }
 ```
+
+### `POST /sandbox/destroy`
+Delete the Daytona workspace for this tenant/sandbox and clear local state. This actually reclaims the remote sandbox (unlike `reset`). Idempotent: returns `not_started` if no sandbox is mapped, and treats an already-gone workspace as success. Requires the `write` scope.
+
+### `POST /sandbox/archive`
+Archive the Daytona workspace for this tenant/sandbox and clear local state. Lighter than `destroy`: the workspace stays recoverable on the Daytona side. Idempotent. Requires the `write` scope.
 
 ### `POST /sandbox/list-files`
 ```json
@@ -228,7 +236,7 @@ Input may include:
 ---
 
 ### `sandbox_reset`
-Clear cached sandbox state so the next start creates or re-resolves a fresh sandbox.
+Clear cached sandbox state so the next start creates or re-resolves a fresh sandbox. Does **not** delete the Daytona workspace; use `sandbox_destroy` to tear it down.
 
 Input may include:
 
@@ -236,6 +244,12 @@ Input may include:
 {
   "sandbox": "crm-prototype"
 }
+
+### `sandbox_destroy`
+Delete the Daytona workspace for this tenant/sandbox and clear local state — actually reclaims the remote sandbox. Idempotent. Requires the `write` scope.
+
+### `sandbox_archive`
+Archive the Daytona workspace for this tenant/sandbox and clear local state. Lighter than `sandbox_destroy`; the workspace stays recoverable on the Daytona side. Idempotent. Requires the `write` scope.
 ```
 
 **Notes:**

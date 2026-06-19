@@ -14,6 +14,12 @@ function createOperations() {
     async reset() {
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
     },
+    async destroy() {
+      return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
+    },
+    async archive() {
+      return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
+    },
     async listFiles(input = {}) {
       return { path: input.path ?? '.', files: ['app/index.js'] };
     },
@@ -153,6 +159,62 @@ test('reset endpoint works with valid bearer auth', async (t) => {
     previewUrl: null,
     provider: 'test',
   });
+});
+
+test('destroy endpoint works with valid bearer auth', async (t) => {
+  const { server, baseUrl } = await startServer();
+  t.after(() => server.close());
+
+  const response = await fetch(`${baseUrl}/sandbox/destroy`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer secret' },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    workspaceId: null,
+    state: 'not_started',
+    previewUrl: null,
+    provider: 'test',
+  });
+});
+
+test('archive endpoint works with valid bearer auth', async (t) => {
+  const { server, baseUrl } = await startServer();
+  t.after(() => server.close());
+
+  const response = await fetch(`${baseUrl}/sandbox/archive`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer secret' },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    workspaceId: null,
+    state: 'not_started',
+    previewUrl: null,
+    provider: 'test',
+  });
+});
+
+test('destroy/archive require the write scope (read-only key denied)', async (t) => {
+  const server = createHttpServer({
+    operations: createOperations(),
+    apiKeys: [{ name: 'reader', key: 'reader-secret', scopes: ['read'] }],
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  t.after(() => server.close());
+
+  for (const path of ['/sandbox/destroy', '/sandbox/archive', '/sandbox/reset']) {
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer reader-secret' },
+    });
+    assert.equal(res.status, 403, `${path} should be 403 for read-only key`);
+    assert.match((await res.json()).error, /missing required scope write/);
+  }
 });
 
 test('write-file validates JSON body and returns bytes', async (t) => {

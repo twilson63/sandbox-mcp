@@ -16,6 +16,14 @@ export function createSandboxOperations(sandbox: SandboxProvider) {
       return await sandbox.reset(context);
     },
 
+    async destroy(context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.destroy(context);
+    },
+
+    async archive(context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.archive(context);
+    },
+
     async listFiles(input: { path?: string } = {}, context: SandboxTenantContext = DEFAULT_CONTEXT) {
       const path = input.path ?? '.';
       return {

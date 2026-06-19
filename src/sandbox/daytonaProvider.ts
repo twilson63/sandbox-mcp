@@ -41,6 +41,10 @@ type DaytonaSandbox = {
   };
   getPreviewLink(port: number): Promise<{ url: string }>;
   getSignedPreviewUrl?(port: number, expiresInSeconds?: number): Promise<{ url: string; token: string }>;
+  /** Delete the sandbox on the Daytona side (teardown). */
+  delete(timeout?: number): Promise<void>;
+  /** Archive the sandbox on the Daytona side (lighter, recoverable). */
+  archive(): Promise<void>;
 };
 
 type DaytonaClient = {
@@ -127,6 +131,14 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       await this.clearSandboxState(context);
       return await this.getStatus(context);
     });
+  }
+
+  async destroy(context: SandboxTenantContext): Promise<SandboxStatus> {
+    return await this.lockProvider.withLock(this.contextKey(context), () => this.teardownLocked(context, 'delete'));
+  }
+
+  async archive(context: SandboxTenantContext): Promise<SandboxStatus> {
+    return await this.lockProvider.withLock(this.contextKey(context), () => this.teardownLocked(context, 'archive'));
   }
 
   async listFiles(context: SandboxTenantContext, path = '.'): Promise<string[]> {
@@ -435,6 +447,44 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     this.sandboxes.delete(key);
     this.ephemeralSandboxIds.delete(key);
     await this.stateStore.clear(context.tenantId, this.sandboxName(context));
+  }
+
+  /**
+   * Shared teardown for destroy (delete) and archive. Deletes/archives the
+   * remote Daytona workspace and clears local state. Idempotent: a missing
+   * mapping returns not_started; an already-gone workspace (not found /
+   * archived) is treated as success. Transient failures do NOT clear the
+   * mapping, so a retry can still reach the workspace.
+   */
+  private async teardownLocked(context: SandboxTenantContext, mode: 'delete' | 'archive'): Promise<SandboxStatus> {
+    const sandboxId = await this.getSandboxId(context);
+    if (!sandboxId) {
+      return await this.getStatus(context);
+    }
+
+    try {
+      const client = await this.getClient();
+      const sandbox = await client.get(sandboxId);
+      if (mode === 'archive') {
+        await sandbox.archive();
+      } else {
+        await sandbox.delete();
+      }
+    } catch (error) {
+      // Already gone (not found / archived) -> treat as success and clear mapping.
+      if (!this.isRecoverableSandboxError(error)) {
+        return {
+          workspaceId: sandboxId,
+          state: 'error',
+          previewUrl: null,
+          provider: 'daytona',
+          error: error instanceof Error ? error.message : 'Daytona teardown failed',
+        };
+      }
+    }
+
+    await this.clearSandboxState(context);
+    return await this.getStatus(context);
   }
 
   private contextKey(context: SandboxTenantContext): string {

@@ -42,6 +42,19 @@ export interface SandboxProvider {
   getStatus(context: SandboxTenantContext): Promise<SandboxStatus>;
   start(context: SandboxTenantContext): Promise<SandboxStatus>;
   reset(context: SandboxTenantContext): Promise<SandboxStatus>;
+  /**
+   * Tear down the Daytona sandbox for this (tenant, sandbox): delete the remote
+   * workspace and clear local state. Idempotent: if no sandbox is mapped,
+   * returns not_started. Use this (not reset) to actually reclaim the Daytona
+   * resource.
+   */
+  destroy(context: SandboxTenantContext): Promise<SandboxStatus>;
+  /**
+   * Archive the Daytona sandbox for this (tenant, sandbox) and clear local
+   * state. Lighter than destroy: the workspace stays recoverable on the
+   * Daytona side. Idempotent.
+   */
+  archive(context: SandboxTenantContext): Promise<SandboxStatus>;
   listFiles(context: SandboxTenantContext, path?: string): Promise<string[]>;
   readFile(context: SandboxTenantContext, path: string): Promise<string>;
   writeFile(context: SandboxTenantContext, path: string, content: string): Promise<void>;
