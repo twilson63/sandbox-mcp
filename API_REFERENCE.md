@@ -7,13 +7,15 @@ This document describes the hosted HTTP API and HTTP MCP tool surface for `sandb
 All protected HTTP and MCP calls require:
 
 ```http
-Authorization: Bearer <sandbox_api_key>
+Authorization: Bearer <sandbox_api_key_or_signed_jwt>
 ```
+
+The service accepts existing env/managed API keys and managed ES256 JWT bearer tokens. For JWTs, an admin first registers the client's public JWK with `POST /admin/clients`; clients then sign short-lived JWTs with the matching private key. JWT headers must include `kid`, and claims must include `iss` equal to the registered account slug, `sub` equal to the account id, `exp`, and requested `scopes` within the registered key scopes.
 
 Important:
 - the caller may choose a `sandbox` name
 - the caller may not choose a tenant id
-- the service derives tenant identity from the authenticated API key record
+- the service derives tenant identity from the authenticated API key/JWT key record
 - effective isolation is scoped by `(tenant, sandbox)`
 
 Examples:
@@ -34,6 +36,75 @@ Hosted MCP endpoint:
 ```text
 https://sandbox-mcp.onrender.com/mcp
 ```
+
+## Admin client public-key API
+
+Admin endpoints require:
+
+```http
+Authorization: Bearer <ADMIN_TOKEN>
+```
+
+`ADMIN_TOKEN` is the preferred control-plane token. `SANDBOX_MANAGEMENT_KEY` remains accepted as a legacy fallback when `ADMIN_TOKEN` is not configured.
+
+### `POST /admin/clients`
+
+Create a client account and register one ES256 public JWK.
+
+```json
+{
+  "slug": "client-a",
+  "displayName": "Client A",
+  "publicKey": { "kty": "EC", "crv": "P-256", "x": "...", "y": "...", "alg": "ES256" },
+  "scopes": ["read", "write", "exec"]
+}
+```
+
+The response includes the account, registered JWT key, and signing hints (`kid`, `sub`, and tenant slug). It never returns private key material.
+
+### `GET /admin/clients`
+
+List registered client accounts and JWT key signing hints.
+
+### `GET /admin/clients/{accountId}`
+
+Fetch one registered client account and its JWT keys.
+
+### `DELETE /admin/clients/{accountId}`
+
+Delete the account and unregister its API/JWT keys. Future JWTs for that account fail.
+
+## Management JWT-key API
+
+The existing management API uses the same control-plane token: `ADMIN_TOKEN`, or the legacy `SANDBOX_MANAGEMENT_KEY` fallback when `ADMIN_TOKEN` is not configured.
+
+### `POST /management/accounts/{accountId}/jwt-keys`
+
+Register an ES256 public JWK on an existing account.
+
+```json
+{
+  "name": "primary",
+  "publicKey": { "kty": "EC", "crv": "P-256", "x": "...", "y": "...", "alg": "ES256" },
+  "scopes": ["read", "write"]
+}
+```
+
+### `GET /management/accounts/{accountId}/jwt-keys`
+
+List JWT public-key registrations for an account.
+
+### `POST /management/jwt-keys/{keyId}/disable`
+
+Disable a JWT public-key registration.
+
+### `POST /management/jwt-keys/{keyId}/enable`
+
+Re-enable a JWT public-key registration.
+
+### `DELETE /management/jwt-keys/{keyId}`
+
+Delete/unregister a JWT public key. Future JWTs with that `kid` fail.
 
 ## HTTP API
 

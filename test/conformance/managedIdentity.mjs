@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 
 import { verifyApiKeySecret } from '../../dist/management/index.js';
 
+const TEST_PUBLIC_JWK = {
+  kty: 'EC',
+  crv: 'P-256',
+  x: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  y: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+  alg: 'ES256',
+};
+
 /**
  * Port-conformance suite for `ManagedIdentityStore`. Parameterized over File,
  * LMDB, and Postgres so every swap is guaranteed parity.
@@ -75,20 +83,25 @@ export function assertManagedIdentityStoreConformance(label, makeStore) {
     const withKeys = await store.createAccount({ slug: 'with-keys', displayName: 'With Keys' });
     const k1 = await store.createKey({ accountId: withKeys.accountId, name: 'one' });
     const k2 = await store.createKey({ accountId: withKeys.accountId, name: 'two' });
+    const jk = await store.createJwtKey({ accountId: withKeys.accountId, name: 'jwt', publicKey: TEST_PUBLIC_JWK });
 
     const sibling = await store.createAccount({ slug: 'sibling', displayName: 'Sibling' });
     const sk = await store.createKey({ accountId: sibling.accountId, name: 'sib' });
+    const sjk = await store.createJwtKey({ accountId: sibling.accountId, name: 'sib-jwt', publicKey: TEST_PUBLIC_JWK });
 
     const cascadeResult = await store.deleteAccount(withKeys.accountId);
-    assert.deepEqual(cascadeResult, { deleted: true, cascadedKeys: 2 });
+    assert.deepEqual(cascadeResult, { deleted: true, cascadedKeys: 2, cascadedJwtKeys: 1 });
     assert.equal(await store.getAccount(withKeys.accountId), null);
     assert.equal(await store.getKey(k1.record.keyId), null);
     assert.equal(await store.getKey(k2.record.keyId), null);
+    assert.equal(await store.getJwtKey(jk.record.keyId), null);
+    assert.deepEqual(await store.listJwtKeys(withKeys.accountId), []);
     assert.equal(await store.getKeyBySecret(k1.plaintextSecret), null);
 
     // Sibling intact.
     assert.equal((await store.getAccount(sibling.accountId))?.slug, 'sibling');
     assert.equal((await store.getKey(sk.record.keyId))?.name, 'sib');
+    assert.equal((await store.getJwtKey(sjk.record.keyId))?.name, 'sib-jwt');
   });
 
   test(`${label}: createKey rejects unknown account`, async () => {

@@ -4,7 +4,7 @@ import type { SandboxStateStore } from './stateStore.js';
 import type { LmdbSandboxStateStore } from './lmdbStateStore.js';
 import type { LmdbManagedIdentityStore } from '../management/lmdbStore.js';
 import type { PgManagedIdentityStore } from '../management/pgStore.js';
-import type { ManagedApiKeyRecord } from '../management/types.js';
+import type { JwtKeyRecord, ManagedApiKeyRecord } from '../management/types.js';
 import {
   parseLegacyStateFileFromDisk,
   parseLegacyManagedFileFromDisk,
@@ -20,6 +20,7 @@ export type PgMigrationResult = {
   importedSandboxes: number;
   importedAccounts: number;
   importedKeys: number;
+  importedJwtKeys: number;
 };
 
 /**
@@ -40,7 +41,7 @@ export async function importLegacyFilesToPostgres(
   const existingState = await stateStore.listAll();
   const existingAccounts = await identityStore.listAccounts();
   if (existingState.length > 0 || existingAccounts.length > 0) {
-    return { skipped: true, importedSandboxes: 0, importedAccounts: 0, importedKeys: 0 };
+    return { skipped: true, importedSandboxes: 0, importedAccounts: 0, importedKeys: 0, importedJwtKeys: 0 };
   }
 
   let importedSandboxes = 0;
@@ -58,16 +59,18 @@ export async function importLegacyFilesToPostgres(
 
   let importedAccounts = 0;
   let importedKeys = 0;
+  let importedJwtKeys = 0;
   if (source.managedFilePath && existsSync(source.managedFilePath)) {
     const parsed = parseLegacyManagedFileFromDisk(source.managedFilePath);
     if (parsed) {
-      const result = await identityStore.importRaw({ accounts: parsed.accounts, keys: parsed.keys });
+      const result = await identityStore.importRaw({ accounts: parsed.accounts, keys: parsed.keys, jwtKeys: parsed.jwtKeys });
       importedAccounts = result.accounts;
       importedKeys = result.keys;
+      importedJwtKeys = parsed.jwtKeys.length;
     }
   }
 
-  return { skipped: false, importedSandboxes, importedAccounts, importedKeys };
+  return { skipped: false, importedSandboxes, importedAccounts, importedKeys, importedJwtKeys };
 }
 
 export type LmdbImportSource = {
@@ -93,7 +96,7 @@ export async function importLmdbToPostgres(
   const existingState = await pgStateStore.listAll();
   const existingAccounts = await pgIdentityStore.listAccounts();
   if (existingState.length > 0 || existingAccounts.length > 0) {
-    return { skipped: true, importedSandboxes: 0, importedAccounts: 0, importedKeys: 0 };
+    return { skipped: true, importedSandboxes: 0, importedAccounts: 0, importedKeys: 0, importedJwtKeys: 0 };
   }
 
   let importedSandboxes = 0;
@@ -104,15 +107,18 @@ export async function importLmdbToPostgres(
 
   const accounts = await source.identityStore.listAccounts();
   const keys: ManagedApiKeyRecord[] = [];
+  const jwtKeys: JwtKeyRecord[] = [];
   for (const account of accounts) {
     keys.push(...(await source.identityStore.listKeys(account.accountId)));
+    jwtKeys.push(...(await source.identityStore.listJwtKeys(account.accountId)));
   }
-  const identityResult = await pgIdentityStore.importRaw({ accounts, keys });
+  const identityResult = await pgIdentityStore.importRaw({ accounts, keys, jwtKeys });
 
   return {
     skipped: false,
     importedSandboxes,
     importedAccounts: identityResult.accounts,
     importedKeys: identityResult.keys,
+    importedJwtKeys: jwtKeys.length,
   };
 }

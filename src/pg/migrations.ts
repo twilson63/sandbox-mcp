@@ -78,6 +78,25 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_audit_events_ts ON audit_events(ts DESC);
     `,
   },
+  {
+    id: '2026-06-21-jwt-keys',
+    appliedSql: `
+      CREATE TABLE IF NOT EXISTS jwt_keys (
+        key_id              TEXT PRIMARY KEY,
+        account_id          TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+        name                TEXT NOT NULL DEFAULT 'default',
+        public_key          JSONB NOT NULL,
+        status              TEXT NOT NULL DEFAULT 'active',
+        scopes              JSONB NOT NULL DEFAULT '["read","write","exec"]'::jsonb,
+        capability_overrides JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at          TEXT NOT NULL,
+        updated_at          TEXT NOT NULL,
+        last_used_at        TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_jwt_keys_account ON jwt_keys(account_id);
+    `,
+  },
+
 ];
 
 const MIGRATION_LOCK_KEY = 'sandbox-mcp:migrations';

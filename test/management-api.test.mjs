@@ -369,6 +369,6 @@ test('management API returns 503 when management key is not configured', async (
   });
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), {
-    error: 'Management API not configured yet. Set SANDBOX_MANAGEMENT_KEY and redeploy.',
+    error: 'Management API not configured yet. Set ADMIN_TOKEN or SANDBOX_MANAGEMENT_KEY and redeploy.',
   });
 });

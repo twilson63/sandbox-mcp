@@ -71,7 +71,7 @@ test('authenticateManagementKey accepts configured management key and rejects ot
   assert.deepEqual(authenticateManagementKey('Bearer manage-secret', undefined), {
     ok: false,
     status: 503,
-    error: 'Management API not configured yet. Set SANDBOX_MANAGEMENT_KEY and redeploy.',
+    error: 'Management API not configured yet. Set ADMIN_TOKEN or SANDBOX_MANAGEMENT_KEY and redeploy.',
   });
 });
 

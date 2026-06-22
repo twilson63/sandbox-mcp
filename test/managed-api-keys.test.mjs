@@ -97,7 +97,7 @@ test('FileManagedIdentityStore: recovers from malformed persisted state by reset
   assert.equal(account.slug, 'team-three');
 
   const persisted = JSON.parse(readFileSync(filePath, 'utf8'));
-  assert.equal(persisted.version, 1);
+  assert.equal(persisted.version, 2);
   assert.equal(Array.isArray(persisted.accounts), true);
   assert.equal(Array.isArray(persisted.keys), true);
 });

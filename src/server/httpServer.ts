@@ -14,6 +14,8 @@ import { BadRequestError, optionalEncoding, optionalPositiveInt, requireFilePush
 export type HttpServerOptions = {
   operations: SandboxOperations;
   apiKeys: ApiKeyRecord[];
+  /** Preferred control-plane bearer token. Falls back to managementKey for backwards compatibility. */
+  adminToken?: string;
   managementKey?: string;
   managedIdentityStore?: ManagedIdentityStore;
   onAuditEvent?: (event: AuditEvent) => void;
@@ -43,7 +45,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
   const isConfigured = apiKeys.length > 0 || !!options.managedIdentityStore;
   const mcpHandler = createMcpHttpHandler({ operations, apiKeys, managedIdentityStore: options.managedIdentityStore, telemetry, logger });
   const managementHandler = createManagementApiHandler({
-    managementKey: options.managementKey,
+    managementKey: options.adminToken?.trim() ? options.adminToken : options.managementKey,
     store: options.managedIdentityStore,
     onAuditEvent: options.onAuditEvent,
     telemetry,
@@ -98,7 +100,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
         return;
       }
 
-      if (url.pathname.startsWith('/management/')) {
+      if (url.pathname.startsWith('/management/') || url.pathname.startsWith('/admin/')) {
         if (await managementHandler(request, response)) return;
       }
 

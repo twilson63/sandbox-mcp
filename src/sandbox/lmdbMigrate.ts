@@ -18,6 +18,7 @@ export type MigrationResult = {
   importedSandboxes: number;
   importedAccounts: number;
   importedKeys: number;
+  importedJwtKeys: number;
 };
 
 /**
@@ -38,7 +39,7 @@ export async function importLegacyFilesToLmdb(
   const existingState = await stateStore.listAll();
   const existingAccounts = await identityStore.listAccounts();
   if (existingState.length > 0 || existingAccounts.length > 0) {
-    return { skipped: true, importedSandboxes: 0, importedAccounts: 0, importedKeys: 0 };
+    return { skipped: true, importedSandboxes: 0, importedAccounts: 0, importedKeys: 0, importedJwtKeys: 0 };
   }
 
   let importedSandboxes = 0;
@@ -56,14 +57,16 @@ export async function importLegacyFilesToLmdb(
 
   let importedAccounts = 0;
   let importedKeys = 0;
+  let importedJwtKeys = 0;
   if (source.managedFilePath && existsSync(source.managedFilePath)) {
     const parsed = parseLegacyManagedFileFromDisk(source.managedFilePath);
     if (parsed) {
-      const result = await identityStore.importRaw({ accounts: parsed.accounts, keys: parsed.keys });
+      const result = await identityStore.importRaw({ accounts: parsed.accounts, keys: parsed.keys, jwtKeys: parsed.jwtKeys });
       importedAccounts = result.accounts;
       importedKeys = result.keys;
+      importedJwtKeys = parsed.jwtKeys.length;
     }
   }
 
-  return { skipped: false, importedSandboxes, importedAccounts, importedKeys };
+  return { skipped: false, importedSandboxes, importedAccounts, importedKeys, importedJwtKeys };
 }

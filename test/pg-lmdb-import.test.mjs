@@ -12,6 +12,14 @@ import { PgSandboxStateStore } from '../dist/sandbox/pgStateStore.js';
 import { PgManagedIdentityStore } from '../dist/management/pgStore.js';
 import { importLmdbToPostgres } from '../dist/sandbox/pgMigrate.js';
 
+const TEST_PUBLIC_JWK = {
+  kty: 'EC',
+  crv: 'P-256',
+  x: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  y: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+  alg: 'ES256',
+};
+
 function createPglitePool(db) {
   return {
     async query(text, params) { return db.query(text, params); },
@@ -53,12 +61,14 @@ test('importLmdbToPostgres: copies state + accounts/keys verbatim into Postgres'
     await lmdb.stateStore.setSandboxId('bill', 'default', 'bill-sbx');
     const account = await lmdb.identityStore.createAccount({ slug: 'team-one', displayName: 'Team One' });
     const key = await lmdb.identityStore.createKey({ accountId: account.accountId, name: 'primary' });
+    const jwtKey = await lmdb.identityStore.createJwtKey({ accountId: account.accountId, name: 'jwt-primary', publicKey: TEST_PUBLIC_JWK, scopes: ['read'] });
 
     const result = await importLmdbToPostgres(pg.stateStore, pg.identityStore, lmdb);
     assert.equal(result.skipped, false);
     assert.equal(result.importedSandboxes, 3);
     assert.equal(result.importedAccounts, 1);
     assert.equal(result.importedKeys, 1);
+    assert.equal(result.importedJwtKeys, 1);
 
     // Postgres reads match LMDB.
     assert.equal(await pg.stateStore.getSandboxId('tom', 'default'), 'tom-sbx');
@@ -67,6 +77,8 @@ test('importLmdbToPostgres: copies state + accounts/keys verbatim into Postgres'
     assert.equal(await pg.stateStore.countTenantSandboxes('tom'), 2);
     assert.equal((await pg.identityStore.getAccount(account.accountId))?.slug, 'team-one');
     assert.equal((await pg.identityStore.getKey(key.record.keyId))?.name, 'primary');
+    assert.equal((await pg.identityStore.getJwtKey(jwtKey.record.keyId))?.name, 'jwt-primary');
+    assert.deepEqual((await pg.identityStore.getJwtKey(jwtKey.record.keyId))?.scopes, ['read']);
     // Imported secret still verifies.
     assert.equal((await pg.identityStore.getKeyBySecret(key.plaintextSecret))?.keyId, key.record.keyId);
   } finally {

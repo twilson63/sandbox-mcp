@@ -12,6 +12,13 @@ import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js'
 
 type SessionEntry = {
   transport: StreamableHTTPServerTransport;
+  authPolicy: SessionAuthPolicy;
+};
+
+type SessionAuthPolicy = {
+  tenantId: string;
+  scopes: string[];
+  capabilities: string;
 };
 
 export type McpHttpHandlerOptions = {
@@ -49,6 +56,7 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
       return;
     }
 
+    const authPolicy = authPolicyFromApiKey(auth.apiKey);
     const method = request.method ?? 'GET';
     const sessionId = readHeader(request, 'mcp-session-id');
 
@@ -61,6 +69,10 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
       const existing = sessions.get(sessionId);
       if (!existing) {
         sendPlain(response, 404, 'Unknown session');
+        return;
+      }
+      if (!sameAuthPolicy(authPolicy, existing.authPolicy)) {
+        rejectSessionAuthMismatch(response, logger, requestId, started, sessionId, auth.apiKey.name, existing.authPolicy.tenantId);
         return;
       }
 
@@ -79,6 +91,10 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
       const existing = sessions.get(sessionId);
       if (!existing) {
         sendPlain(response, 404, 'Unknown session');
+        return;
+      }
+      if (!sameAuthPolicy(authPolicy, existing.authPolicy)) {
+        rejectSessionAuthMismatch(response, logger, requestId, started, sessionId, auth.apiKey.name, existing.authPolicy.tenantId);
         return;
       }
 
@@ -101,7 +117,7 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (newSessionId) => {
-        sessions.set(newSessionId, { transport });
+        sessions.set(newSessionId, { transport, authPolicy });
         telemetry.recordMcpSessionStarted();
         logger({ level: 'info', event: 'mcp.session_started', transport: 'mcp', requestId, tenantId: auth.apiKey.name, statusCode: 200, outcome: 'success', durationMs: Date.now() - started, sessionId: newSessionId });
       },
@@ -130,6 +146,57 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
     await server.connect(transport);
     await transport.handleRequest(request, response, body);
   };
+}
+
+
+function authPolicyFromApiKey(apiKey: ApiKeyRecord): SessionAuthPolicy {
+  return {
+    tenantId: apiKey.name,
+    scopes: [...apiKey.scopes].sort(),
+    capabilities: stableJson(apiKey.capabilities ?? {}),
+  };
+}
+
+function sameAuthPolicy(left: SessionAuthPolicy, right: SessionAuthPolicy): boolean {
+  return left.tenantId === right.tenantId
+    && left.capabilities === right.capabilities
+    && left.scopes.length === right.scopes.length
+    && left.scopes.every((scope, index) => scope === right.scopes[index]);
+}
+
+function rejectSessionAuthMismatch(
+  response: ServerResponse,
+  logger: (event: LogEvent) => void,
+  requestId: string,
+  started: number,
+  sessionId: string,
+  authenticatedTenantId: string,
+  sessionTenantId: string,
+) {
+  sendJson(response, 403, { error: 'MCP session does not belong to authenticated client' });
+  logger({
+    level: 'warn',
+    event: 'mcp.session_auth_mismatch',
+    transport: 'mcp',
+    requestId,
+    tenantId: authenticatedTenantId,
+    statusCode: 403,
+    outcome: 'forbidden',
+    durationMs: Date.now() - started,
+    sessionId,
+    error: `MCP session belongs to ${sessionTenantId}`,
+  });
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${stableJson(entry)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {
