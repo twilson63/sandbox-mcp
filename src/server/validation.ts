@@ -8,6 +8,15 @@ export function requireString(body: unknown, key: string): string {
   return (body as any)[key];
 }
 
+export function optionalString(body: unknown, key: string): string | undefined {
+  if (!body || typeof body !== 'object' || (body as any)[key] == null) return undefined;
+  const value = (body as any)[key];
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new BadRequestError(`Request body field ${key} must be a non-empty string`);
+  }
+  return value.trim();
+}
+
 export function optionalPositiveInt(body: unknown, key: string): number | undefined {
   if (!body || typeof body !== 'object' || (body as any)[key] == null) return undefined;
   const value = (body as any)[key];

@@ -8,6 +8,15 @@ export interface SandboxStatus {
   error?: string;
 }
 
+export interface SandboxStartOptions {
+  snapshot?: string;
+}
+
+export interface SandboxSnapshotList {
+  snapshots: Array<{ name: string }>;
+  defaultSnapshot?: string;
+}
+
 import type { CapabilitySet } from '../management/types.js';
 
 export interface SandboxTenantContext {
@@ -40,7 +49,8 @@ export interface SandboxPushedFile {
 
 export interface SandboxProvider {
   getStatus(context: SandboxTenantContext): Promise<SandboxStatus>;
-  start(context: SandboxTenantContext): Promise<SandboxStatus>;
+  start(context: SandboxTenantContext, options?: SandboxStartOptions): Promise<SandboxStatus>;
+  listSnapshots(context: SandboxTenantContext): Promise<SandboxSnapshotList>;
   reset(context: SandboxTenantContext): Promise<SandboxStatus>;
   /**
    * Tear down the Daytona sandbox for this (tenant, sandbox): delete the remote

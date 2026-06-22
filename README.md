@@ -107,6 +107,23 @@ Optional query parameter:
 
 If omitted, the sandbox name defaults to `default` for the authenticated client identity.
 
+### `GET /sandbox/snapshots`
+List curated Daytona base snapshots/templates this deployment allows tenants to use when creating new sandboxes. Requires the `read` scope.
+
+Example response:
+
+```json
+{
+  "snapshots": [
+    { "name": "browser" },
+    { "name": "node" }
+  ],
+  "defaultSnapshot": "browser"
+}
+```
+
+Only configured allowlisted snapshots are returned; arbitrary Daytona organization snapshots are not exposed.
+
 ### `POST /sandbox/start`
 Start or reuse the configured sandbox.
 
@@ -114,11 +131,12 @@ Optional request body:
 
 ```json
 {
-  "sandbox": "crm-prototype"
+  "sandbox": "crm-prototype",
+  "snapshot": "browser"
 }
 ```
 
-If omitted, the sandbox name defaults to `default` for the authenticated client identity.
+If omitted, the sandbox name defaults to `default` for the authenticated client identity. `snapshot` is optional and only applies when creating a new sandbox. If the named sandbox already exists, destroy/archive it first or use a new sandbox name before selecting a different snapshot.
 
 If the persisted Daytona sandbox reference is stale, archived, or no longer authorized, the service now clears that cached state and creates a fresh sandbox automatically.
 
@@ -205,18 +223,30 @@ Start the app in `app/` and return status with `previewUrl`.
 
 ## MCP tool reference
 
+### `sandbox_list_snapshots`
+List curated Daytona base snapshots/templates allowed for new sandbox creation. Requires the `read` scope.
+
+**Input:**
+```json
+{}
+```
+
+**Output:** snapshot list JSON with optional `defaultSnapshot`.
+
 ### `sandbox_start`
 Start or reuse the configured Daytona sandbox.
 
 **Input:**
 ```json
 {
-  "sandbox": "crm-prototype"
+  "sandbox": "crm-prototype",
+  "snapshot": "browser"
 }
 ```
 
 **Notes:**
-- defaults to `default` when omitted
+- `sandbox` defaults to `default` when omitted
+- `snapshot` is optional and only applies when creating a new sandbox
 
 **Output:** sandbox status JSON
 
@@ -396,6 +426,9 @@ DAYTONA_API_URL=https://app.daytona.io/api
 DAYTONA_TARGET=us
 PORT=3000
 SANDBOX_API_KEYS=local-dev-key,another-client-key
+# optional curated Daytona base snapshots/templates for new sandbox creation
+SANDBOX_ALLOWED_SNAPSHOTS=browser,node,docker-dind
+SANDBOX_DEFAULT_SNAPSHOT=browser
 ```
 
 You can also use structured JSON instead of a comma-separated list:
@@ -408,6 +441,8 @@ Notes:
 - `PORT` is used by the hosted HTTP server and defaults to `3000`
 - `SANDBOX_API_KEYS` is the simplest option for now, but hosted multi-tenant deployments should prefer `SANDBOX_API_KEYS_JSON`
 - `SANDBOX_API_KEYS_JSON` is better because stable key names become tenant identities
+- `SANDBOX_ALLOWED_SNAPSHOTS` is a comma-separated allowlist of Daytona base snapshots/templates exposed to tenants through REST/MCP
+- `SANDBOX_DEFAULT_SNAPSHOT`, when set, must be included in `SANDBOX_ALLOWED_SNAPSHOTS`; these are reusable base stacks, not per-tenant checkpoint snapshots
 - `SANDBOX_STATE_DIR` enables persistence of tenant sandbox ids across restarts
 - stale persisted sandbox ids are automatically cleared when Daytona reports recoverable auth/not-found/archive errors
 - if no sandbox API keys are configured yet, the server still starts and `/health` returns `200`, but protected sandbox routes return `503` until configuration is completed

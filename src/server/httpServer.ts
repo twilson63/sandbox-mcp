@@ -9,7 +9,7 @@ import { createMcpHttpHandler } from './httpMcp.js';
 import { createManagementApiHandler, type AuditEvent } from './managementApi.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
-import { BadRequestError, optionalEncoding, optionalPositiveInt, requireFilePushArray, requireString, requireStringArray } from './validation.js';
+import { BadRequestError, optionalEncoding, optionalPositiveInt, optionalString, requireFilePushArray, requireString, requireStringArray } from './validation.js';
 
 export type HttpServerOptions = {
   operations: SandboxOperations;
@@ -56,7 +56,8 @@ export function createHttpServer(options: HttpServerOptions): Server {
     'GET /health': { handler: async () => ({ ok: true, configured: isConfigured, commit: process.env.BUILD_COMMIT ?? process.env.RENDER_GIT_COMMIT ?? 'unknown', auth: { apiKeysConfigured: apiKeys.length }, backend: await probeBackend(options.healthProbe) }) },
     'GET /metrics': { handler: async () => telemetry.getSnapshot() },
     'GET /sandbox/status': { scopes: ['read'], handler: async (_body, context) => await operations.status(context) },
-    'POST /sandbox/start': { scopes: ['write'], handler: async (_body, context) => await operations.start(context) },
+    'GET /sandbox/snapshots': { scopes: ['read'], handler: async (_body, context) => await operations.listSnapshots(context) },
+    'POST /sandbox/start': { scopes: ['write'], handler: async (body, context) => await operations.start({ snapshot: optionalString(body, 'snapshot') }, context) },
     'POST /sandbox/reset': { scopes: ['write'], handler: async (_body, context) => await operations.reset(context) },
     'POST /sandbox/destroy': { scopes: ['write'], handler: async (_body, context) => await operations.destroy(context) },
     'POST /sandbox/archive': { scopes: ['write'], handler: async (_body, context) => await operations.archive(context) },

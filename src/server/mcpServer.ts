@@ -23,8 +23,18 @@ export function createMcpServer(
   server.tool(
     'sandbox_start',
     'Start or reuse the configured sandbox and return its status.',
-    { sandbox: z.string().optional().describe('Optional sandbox name, defaults to default') } as any,
-    async (args: any) => withScope('write', 'sandbox_start', args?.sandbox, async () => textResult(await operations.start(withSandbox(context, args?.sandbox)))),
+    {
+      sandbox: z.string().optional().describe('Optional sandbox name, defaults to default'),
+      snapshot: z.string().optional().describe('Optional allowed Daytona snapshot/template to use when creating a new sandbox'),
+    } as any,
+    async (args: any) => withScope('write', 'sandbox_start', args?.sandbox, async () => textResult(await operations.start({ snapshot: args?.snapshot }, withSandbox(context, args?.sandbox)))),
+  );
+
+  server.tool(
+    'sandbox_list_snapshots',
+    'List allowed Daytona snapshots/templates that can be used when creating a sandbox.',
+    {} as any,
+    async (_args: any) => withScope('read', 'sandbox_list_snapshots', undefined, async () => textResult(await operations.listSnapshots(context))),
   );
 
   server.tool(

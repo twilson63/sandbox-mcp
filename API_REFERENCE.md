@@ -128,16 +128,39 @@ GET /sandbox/status?sandbox=crm-prototype
 Authorization: Bearer <sandbox_api_key>
 ```
 
-### `POST /sandbox/start`
-Start or reuse a sandbox.
+### `GET /sandbox/snapshots`
+List curated Daytona base snapshots/templates that this deployment allows tenants to use when creating new sandboxes. Requires `read` scope.
+
+```http
+GET /sandbox/snapshots
+Authorization: Bearer <sandbox_api_key_or_signed_jwt>
+```
+
+Example response:
 
 ```json
 {
-  "sandbox": "crm-prototype"
+  "snapshots": [
+    { "name": "browser" },
+    { "name": "node" }
+  ],
+  "defaultSnapshot": "browser"
 }
 ```
 
-If `sandbox` is omitted, `default` is used.
+Only configured allowlisted snapshots are returned; arbitrary organization snapshots are not exposed.
+
+### `POST /sandbox/start`
+Start or reuse a sandbox. To create a new sandbox from a curated Daytona snapshot, include `snapshot` on the first start.
+
+```json
+{
+  "sandbox": "crm-prototype",
+  "snapshot": "browser"
+}
+```
+
+If `sandbox` is omitted, `default` is used. If `snapshot` is omitted, the configured default snapshot is used when present; otherwise the service preserves its existing Daytona create behavior. Snapshot selection is only allowed when creating a new sandbox. If the named sandbox already exists, destroy/archive it first or use a new sandbox name.
 
 ### `POST /sandbox/reset`
 Clear cached state for one tenant+sandbox mapping. Does not delete the Daytona workspace; use `POST /sandbox/destroy` to tear it down.
@@ -228,14 +251,24 @@ Push multiple files into the sandbox. Per-file `encoding` defaults to `utf8`; se
 
 ## MCP tools
 
-All tools below accept optional `sandbox`. If omitted, `default` is used.
+All tools below accept optional `sandbox` unless noted. If omitted, `default` is used.
+
+### `sandbox_list_snapshots`
+List curated Daytona base snapshots/templates allowed for new sandbox creation. Requires `read` scope.
+
+```json
+{}
+```
 
 ### `sandbox_start`
 ```json
 {
-  "sandbox": "crm-prototype"
+  "sandbox": "crm-prototype",
+  "snapshot": "browser"
 }
 ```
+
+`snapshot` is optional and only applies when creating a new sandbox.
 
 ### `sandbox_status`
 ```json
@@ -332,6 +365,17 @@ All tools below accept optional `sandbox`. If omitted, `default` is used.
   "port": 4646
 }
 ```
+
+## Snapshot selection configuration
+
+Curated base snapshots are configured by environment variables:
+
+```env
+SANDBOX_ALLOWED_SNAPSHOTS=browser,node,docker-dind
+SANDBOX_DEFAULT_SNAPSHOT=browser
+```
+
+`SANDBOX_ALLOWED_SNAPSHOTS` is a comma-separated allowlist. `SANDBOX_DEFAULT_SNAPSHOT`, when set, must be in that allowlist. These snapshots are reusable Daytona templates/stacks, not per-tenant checkpoint snapshots.
 
 ## State model
 
