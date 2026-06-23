@@ -40,7 +40,9 @@ test('stdio MCP server initializes, lists tools, and handles sandbox_status', as
 
   assert.deepEqual(toolNames, [
     'sandbox_archive',
+    'sandbox_create_checkpoint',
     'sandbox_destroy',
+    'sandbox_list_checkpoints',
     'sandbox_list_files',
     'sandbox_list_snapshots',
     'sandbox_preview',
@@ -48,6 +50,7 @@ test('stdio MCP server initializes, lists tools, and handles sandbox_status', as
     'sandbox_push_files',
     'sandbox_read_file',
     'sandbox_reset',
+    'sandbox_resume_checkpoint',
     'sandbox_run_app',
     'sandbox_run_command',
     'sandbox_start',

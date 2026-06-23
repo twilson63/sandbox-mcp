@@ -17,6 +17,41 @@ export interface SandboxSnapshotList {
   defaultSnapshot?: string;
 }
 
+export type SandboxCheckpointState = 'creating' | 'ready' | 'error' | 'deleted';
+
+export type SandboxCheckpoint = {
+  id: string;
+  name: string;
+  description?: string;
+  sourceSandboxName: string;
+  sourceSandboxId: string;
+  state: SandboxCheckpointState;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SandboxCheckpointEntry = SandboxCheckpoint & {
+  tenantId: string;
+  daytonaSnapshotName: string;
+};
+
+export interface CreateCheckpointInput {
+  sandbox?: string;
+  name?: string;
+  description?: string;
+  timeoutSeconds?: number;
+}
+
+export interface ListCheckpointsInput {
+  sandbox?: string;
+}
+
+export interface ResumeCheckpointInput {
+  checkpointId: string;
+  sandbox: string;
+}
+
 import type { CapabilitySet } from '../management/types.js';
 
 export interface SandboxTenantContext {
@@ -51,6 +86,9 @@ export interface SandboxProvider {
   getStatus(context: SandboxTenantContext): Promise<SandboxStatus>;
   start(context: SandboxTenantContext, options?: SandboxStartOptions): Promise<SandboxStatus>;
   listSnapshots(context: SandboxTenantContext): Promise<SandboxSnapshotList>;
+  createCheckpoint(context: SandboxTenantContext, input: CreateCheckpointInput): Promise<{ checkpoint: SandboxCheckpoint }>;
+  listCheckpoints(context: SandboxTenantContext, input?: ListCheckpointsInput): Promise<{ checkpoints: SandboxCheckpoint[] }>;
+  resumeCheckpoint(context: SandboxTenantContext, input: ResumeCheckpointInput): Promise<SandboxStatus>;
   reset(context: SandboxTenantContext): Promise<SandboxStatus>;
   /**
    * Tear down the Daytona sandbox for this (tenant, sandbox): delete the remote

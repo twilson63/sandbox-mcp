@@ -148,7 +148,45 @@ Example response:
 }
 ```
 
-Only configured allowlisted snapshots are returned; arbitrary organization snapshots are not exposed.
+Only configured allowlisted snapshots are returned; arbitrary organization snapshots are not exposed. `sandbox_list_snapshots`/`GET /sandbox/snapshots` list curated templates only, not user checkpoints.
+
+### Checkpoints overview
+
+User checkpoints are tenant-owned point-in-time snapshots created from running sandboxes. They are separate from curated base snapshots/templates. Public checkpoint responses never include raw Daytona snapshot names, and resume inputs use checkpoint ids only. In-place restore is not supported in the MVP; resume always creates a new named sandbox and rejects target sandbox collisions.
+
+### `POST /sandbox/checkpoints`
+Create a checkpoint from a running sandbox. Requires `write` scope.
+
+```json
+{
+  "sandbox": "crm-prototype",
+  "name": "before-refactor",
+  "description": "optional note",
+  "timeoutSeconds": 300
+}
+```
+
+### `GET /sandbox/checkpoints`
+List tenant-owned checkpoints, newest-first. Requires `read` scope.
+
+```http
+GET /sandbox/checkpoints?sandbox=crm-prototype
+Authorization: Bearer <sandbox_api_key_or_signed_jwt>
+```
+
+The `sandbox` query parameter is optional and filters by source sandbox name.
+
+### `POST /sandbox/resume`
+Resume a ready checkpoint into a new named sandbox. Requires `write` scope.
+
+```json
+{
+  "checkpointId": "2b6c...",
+  "sandbox": "crm-prototype-from-checkpoint"
+}
+```
+
+If `sandbox` already exists for the tenant, the service returns a forbidden/error response instead of replacing it.
 
 ### `POST /sandbox/start`
 Start or reuse a sandbox. To create a new sandbox from a curated Daytona snapshot, include `snapshot` on the first start.
@@ -258,6 +296,37 @@ List curated Daytona base snapshots/templates allowed for new sandbox creation. 
 
 ```json
 {}
+```
+
+### `sandbox_create_checkpoint`
+Requires `write` scope.
+
+```json
+{
+  "sandbox": "crm-prototype",
+  "name": "before-refactor",
+  "description": "optional note",
+  "timeoutSeconds": 300
+}
+```
+
+### `sandbox_list_checkpoints`
+Requires `read` scope. Optional `sandbox` filters by source sandbox.
+
+```json
+{
+  "sandbox": "crm-prototype"
+}
+```
+
+### `sandbox_resume_checkpoint`
+Requires `write` scope. Creates a new named sandbox from a ready checkpoint.
+
+```json
+{
+  "checkpointId": "2b6c...",
+  "sandbox": "crm-prototype-from-checkpoint"
+}
 ```
 
 ### `sandbox_start`
@@ -376,6 +445,13 @@ SANDBOX_DEFAULT_SNAPSHOT=browser
 ```
 
 `SANDBOX_ALLOWED_SNAPSHOTS` is a comma-separated allowlist. `SANDBOX_DEFAULT_SNAPSHOT`, when set, must be in that allowlist. These snapshots are reusable Daytona templates/stacks, not per-tenant checkpoint snapshots.
+
+Checkpoint metadata uses the selected `STATE_BACKEND` (file, LMDB, or Postgres). Optional safety knobs:
+
+```env
+SANDBOX_MAX_CHECKPOINTS_PER_TENANT=10
+SANDBOX_CHECKPOINT_TIMEOUT_SECONDS=300
+```
 
 ## State model
 

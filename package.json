@@ -8,6 +8,7 @@
     "dev:http": "tsx src/scripts/http-server.ts",
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test test/*.test.mjs",
+    "smoke:checkpoint": "node scripts/checkpoint-smoke.mjs",
     "smoke:scout": "node scripts/smoke-scout.mjs",
     "smoke:mgmt": "node scripts/mgmt-smoke.mjs",
     "smoke:mgmt-delete": "node scripts/delete-account-smoke.mjs",

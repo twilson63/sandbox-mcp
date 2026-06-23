@@ -57,7 +57,10 @@ export function createHttpServer(options: HttpServerOptions): Server {
     'GET /metrics': { handler: async () => telemetry.getSnapshot() },
     'GET /sandbox/status': { scopes: ['read'], handler: async (_body, context) => await operations.status(context) },
     'GET /sandbox/snapshots': { scopes: ['read'], handler: async (_body, context) => await operations.listSnapshots(context) },
+    'GET /sandbox/checkpoints': { scopes: ['read'], handler: async (body, context) => await operations.listCheckpoints({ sandbox: optionalString(body, 'sandbox') }, context) },
     'POST /sandbox/start': { scopes: ['write'], handler: async (body, context) => await operations.start({ snapshot: optionalString(body, 'snapshot') }, context) },
+    'POST /sandbox/checkpoints': { scopes: ['write'], handler: async (body, context) => await operations.createCheckpoint({ sandbox: optionalString(body, 'sandbox'), name: optionalString(body, 'name'), description: optionalString(body, 'description'), timeoutSeconds: optionalPositiveInt(body, 'timeoutSeconds') }, context) },
+    'POST /sandbox/resume': { scopes: ['write'], handler: async (body, context) => await operations.resumeCheckpoint({ checkpointId: requireString(body, 'checkpointId'), sandbox: requireString(body, 'sandbox') }, context) },
     'POST /sandbox/reset': { scopes: ['write'], handler: async (_body, context) => await operations.reset(context) },
     'POST /sandbox/destroy': { scopes: ['write'], handler: async (_body, context) => await operations.destroy(context) },
     'POST /sandbox/archive': { scopes: ['write'], handler: async (_body, context) => await operations.archive(context) },
@@ -163,7 +166,7 @@ async function handleRequest(
     context = { tenantId: auth.apiKey.name, sandboxName: 'default', capabilities: auth.apiKey.capabilities };
   }
 
-  const body = method === 'GET' ? undefined : await readJsonBody(request);
+  const body = method === 'GET' ? Object.fromEntries(url.searchParams.entries()) : await readJsonBody(request);
   if (routeKey !== 'GET /health' && routeKey !== 'GET /metrics') {
     context = { ...context, sandboxName: resolveSandboxName(method, url, body) };
   }

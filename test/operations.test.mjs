@@ -21,6 +21,18 @@ function createSandboxStub() {
       calls.push(['getStatus', context.tenantId]);
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'stub' };
     },
+    async createCheckpoint(context, input) {
+      calls.push(['createCheckpoint', context.tenantId, context.sandboxName, input]);
+      return { checkpoint: { id: 'ckpt-1', name: input.name, sourceSandboxName: input.sandbox ?? context.sandboxName ?? 'default', sourceSandboxId: 'sbx-1', state: 'ready', createdAt: 'now', updatedAt: 'now' } };
+    },
+    async listCheckpoints(context, input = {}) {
+      calls.push(['listCheckpoints', context.tenantId, input.sandbox]);
+      return { checkpoints: [{ id: 'ckpt-1', name: 'first', sourceSandboxName: 'default', sourceSandboxId: 'sbx-1', state: 'ready', createdAt: 'now', updatedAt: 'now' }] };
+    },
+    async resumeCheckpoint(context, input) {
+      calls.push(['resumeCheckpoint', context.tenantId, context.sandboxName, input.checkpointId, input.sandbox]);
+      return { workspaceId: `ws-${input.sandbox}`, state: 'running', previewUrl: null, provider: 'stub' };
+    },
     async reset(context) {
       calls.push(['reset', context.tenantId]);
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'stub' };
@@ -92,6 +104,30 @@ test('operations delegate start, snapshots, status, and reset with tenant contex
   });
 
   assert.deepEqual(calls, [['start', 'bill', 'browser'], ['listSnapshots', 'bill'], ['getStatus', 'bill'], ['reset', 'bill']]);
+});
+
+test('operations delegate checkpoint calls with tenant context and public responses', async () => {
+  const { sandbox, calls } = createSandboxStub();
+  const operations = createSandboxOperations(sandbox);
+
+  assert.deepEqual(await operations.createCheckpoint({ sandbox: 'default', name: 'first', timeoutSeconds: 10 }, BILL_CONTEXT), {
+    checkpoint: { id: 'ckpt-1', name: 'first', sourceSandboxName: 'default', sourceSandboxId: 'sbx-1', state: 'ready', createdAt: 'now', updatedAt: 'now' },
+  });
+  assert.deepEqual(await operations.listCheckpoints({ sandbox: 'default' }, BILL_CONTEXT), {
+    checkpoints: [{ id: 'ckpt-1', name: 'first', sourceSandboxName: 'default', sourceSandboxId: 'sbx-1', state: 'ready', createdAt: 'now', updatedAt: 'now' }],
+  });
+  assert.deepEqual(await operations.resumeCheckpoint({ checkpointId: 'ckpt-1', sandbox: 'resumed' }, BILL_CONTEXT), {
+    workspaceId: 'ws-resumed',
+    state: 'running',
+    previewUrl: null,
+    provider: 'stub',
+  });
+
+  assert.deepEqual(calls, [
+    ['createCheckpoint', 'bill', undefined, { sandbox: 'default', name: 'first', timeoutSeconds: 10 }],
+    ['listCheckpoints', 'bill', 'default'],
+    ['resumeCheckpoint', 'bill', 'resumed', 'ckpt-1', 'resumed'],
+  ]);
 });
 
 test('operations normalize listFiles/readFile/writeFile payloads', async () => {

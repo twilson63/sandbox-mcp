@@ -18,6 +18,9 @@ Both entrypoints expose the same core operations:
 - `sandbox_reset`
 - `sandbox_destroy`
 - `sandbox_archive`
+- `sandbox_create_checkpoint`
+- `sandbox_list_checkpoints`
+- `sandbox_resume_checkpoint`
 - `sandbox_list_files`
 - `sandbox_read_file`
 - `sandbox_write_file`
@@ -29,6 +32,7 @@ Both entrypoints expose the same core operations:
 
 These tools let an agent:
 - create or reuse a Daytona sandbox
+- create tenant-owned checkpoints from running sandboxes and resume them into new named sandboxes
 - inspect files
 - edit files
 - pull and push multiple generated files/assets in one call
@@ -122,7 +126,61 @@ Example response:
 }
 ```
 
-Only configured allowlisted snapshots are returned; arbitrary Daytona organization snapshots are not exposed.
+Only configured allowlisted snapshots are returned; arbitrary Daytona organization snapshots are not exposed. This endpoint lists curated templates only; it never lists user-created checkpoints.
+
+### User checkpoints vs curated snapshots
+
+Curated snapshots/templates are operator-configured base stacks for `sandbox_start`. User checkpoints are tenant-created point-in-time snapshots of a running sandbox. Checkpoint APIs return public checkpoint ids and never accept or expose raw Daytona snapshot names. In-place restore is not supported in the MVP; resume always creates a new named sandbox and rejects target sandbox collisions.
+
+### `POST /sandbox/checkpoints`
+Create a checkpoint from a running sandbox. Requires `write` scope.
+
+```json
+{
+  "sandbox": "crm-prototype",
+  "name": "before-refactor",
+  "description": "optional note",
+  "timeoutSeconds": 300
+}
+```
+
+Example response:
+
+```json
+{
+  "checkpoint": {
+    "id": "2b6c...",
+    "name": "before-refactor",
+    "description": "optional note",
+    "sourceSandboxName": "crm-prototype",
+    "sourceSandboxId": "sbx-123",
+    "state": "ready",
+    "createdAt": "2026-06-23T00:00:00.000Z",
+    "updatedAt": "2026-06-23T00:00:10.000Z"
+  }
+}
+```
+
+### `GET /sandbox/checkpoints`
+List tenant-owned checkpoints. Requires `read` scope. Results are sorted newest-first and exclude deleted checkpoints.
+
+Optional query parameter:
+
+```text
+?sandbox=crm-prototype
+```
+
+### `POST /sandbox/resume`
+Resume a ready checkpoint into a new named sandbox. Requires `write` scope.
+
+```json
+{
+  "checkpointId": "2b6c...",
+  "sandbox": "crm-prototype-from-checkpoint"
+}
+```
+
+If the target sandbox already exists, the request is rejected; use a different name or destroy/archive the existing sandbox first.
 
 ### `POST /sandbox/start`
 Start or reuse the configured sandbox.
@@ -232,6 +290,44 @@ List curated Daytona base snapshots/templates allowed for new sandbox creation. 
 ```
 
 **Output:** snapshot list JSON with optional `defaultSnapshot`.
+
+### `sandbox_create_checkpoint`
+Create a tenant-owned checkpoint from a running sandbox. Requires `write` scope.
+
+**Input:**
+```json
+{
+  "sandbox": "crm-prototype",
+  "name": "before-refactor",
+  "description": "optional note",
+  "timeoutSeconds": 300
+}
+```
+
+**Output:** public checkpoint JSON; raw Daytona snapshot names are never returned.
+
+### `sandbox_list_checkpoints`
+List tenant-owned checkpoints, optionally filtered by source sandbox. Requires `read` scope.
+
+**Input:**
+```json
+{
+  "sandbox": "crm-prototype"
+}
+```
+
+### `sandbox_resume_checkpoint`
+Resume a ready checkpoint into a new named sandbox. Requires `write` scope.
+
+**Input:**
+```json
+{
+  "checkpointId": "2b6c...",
+  "sandbox": "crm-prototype-from-checkpoint"
+}
+```
+
+In-place restore is not supported; target sandbox collisions are rejected.
 
 ### `sandbox_start`
 Start or reuse the configured Daytona sandbox.
@@ -429,6 +525,9 @@ SANDBOX_API_KEYS=local-dev-key,another-client-key
 # optional curated Daytona base snapshots/templates for new sandbox creation
 SANDBOX_ALLOWED_SNAPSHOTS=browser,node,docker-dind
 SANDBOX_DEFAULT_SNAPSHOT=browser
+# optional checkpoint safety limits/timeouts
+SANDBOX_MAX_CHECKPOINTS_PER_TENANT=10
+SANDBOX_CHECKPOINT_TIMEOUT_SECONDS=300
 ```
 
 You can also use structured JSON instead of a comma-separated list:
@@ -443,7 +542,9 @@ Notes:
 - `SANDBOX_API_KEYS_JSON` is better because stable key names become tenant identities
 - `SANDBOX_ALLOWED_SNAPSHOTS` is a comma-separated allowlist of Daytona base snapshots/templates exposed to tenants through REST/MCP
 - `SANDBOX_DEFAULT_SNAPSHOT`, when set, must be included in `SANDBOX_ALLOWED_SNAPSHOTS`; these are reusable base stacks, not per-tenant checkpoint snapshots
-- `SANDBOX_STATE_DIR` enables persistence of tenant sandbox ids across restarts
+- `SANDBOX_MAX_CHECKPOINTS_PER_TENANT` caps non-deleted checkpoints per tenant unless a managed account capability `maxCheckpoints` overrides it
+- `SANDBOX_CHECKPOINT_TIMEOUT_SECONDS` defaults checkpoint creation timeout to 300 seconds when not supplied by the caller
+- `SANDBOX_STATE_DIR` enables persistence of tenant sandbox ids and file-backed checkpoint metadata across restarts
 - stale persisted sandbox ids are automatically cleared when Daytona reports recoverable auth/not-found/archive errors
 - if no sandbox API keys are configured yet, the server still starts and `/health` returns `200`, but protected sandbox routes return `503` until configuration is completed
 
@@ -548,7 +649,7 @@ An external agent can use this server to:
 - API key auth is env-backed only for now
 - no explicit app stop/restart tool yet
 - no built-in policy enforcement beyond the tool surface itself
-- API key scopes are configured metadata today; the service authenticates callers but does not yet enforce per-tool scope restrictions
+- API key scopes are enforced for read/write/exec tool groups
 - concurrency locking for simultaneous lifecycle calls on the exact same tenant+sandbox pair can still be improved further
 
 ## Good next steps
@@ -566,6 +667,7 @@ An external agent can use this server to:
 - `npm run build` — compile TypeScript
 - `npm test` — build and run the full test suite
 - `npm run smoke:scout` — hit a deployed Scout app `/health` and authenticated `/sandbox/status`
+- `npm run smoke:checkpoint` — optional live Daytona checkpoint smoke; reports missing `CHECKPOINT_SMOKE_LIVE=true`/`DAYTONA_API_KEY` instead of faking success
 - `npm start` — run compiled stdio MCP server
 - `npm run start:http` — run compiled authenticated HTTP server
 - `./scripts/deploy-scout.sh [git-ref]` — package a committed git ref and deploy it to scoutos.live

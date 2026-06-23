@@ -566,3 +566,170 @@ test('getPreview falls back to unsigned preview when signed preview is unavailab
 
   assert.ok(calls.some((entry) => entry[0] === 'getPreviewLink' && entry[1] === 8080));
 });
+
+test('checkpoint creation requires an existing sandbox and validates names', async () => {
+  const { provider } = createProvider();
+  await assert.rejects(
+    provider.createCheckpoint(DEFAULT_CONTEXT, { name: 'first' }),
+    /sandbox default is not started/,
+  );
+
+  await provider.start(DEFAULT_CONTEXT);
+  await assert.rejects(
+    provider.createCheckpoint(DEFAULT_CONTEXT, { name: '   ' }),
+    /checkpoint name is required/,
+  );
+});
+
+test('checkpoint creation uses generated Daytona snapshot name and returns public ready checkpoint', async () => {
+  const snapshotCalls = [];
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_CHECKPOINT_TIMEOUT_SECONDS: '123' },
+    sandboxOverrides: {
+      _experimental_createSnapshot: async (name, timeout) => snapshotCalls.push({ name, timeout }),
+    },
+  });
+
+  await provider.start(DEFAULT_CONTEXT);
+  const result = await provider.createCheckpoint(DEFAULT_CONTEXT, { name: 'My Checkpoint!', description: 'release candidate' });
+
+  assert.equal(result.checkpoint.name, 'My Checkpoint!');
+  assert.equal(result.checkpoint.description, 'release candidate');
+  assert.equal(result.checkpoint.sourceSandboxName, 'default');
+  assert.equal(result.checkpoint.sourceSandboxId, 'sbx-123');
+  assert.equal(result.checkpoint.state, 'ready');
+  assert.equal('daytonaSnapshotName' in result.checkpoint, false);
+  assert.equal(snapshotCalls.length, 1);
+  assert.match(snapshotCalls[0].name, /^smcp-ckpt-[a-f0-9]{12}-my-checkpoint-[0-9a-f-]{36}$/);
+  assert.notEqual(snapshotCalls[0].name, 'My Checkpoint!');
+  assert.equal(snapshotCalls[0].timeout, 123);
+});
+
+test('checkpoint creation records error state on Daytona snapshot failure', async () => {
+  const { provider } = createProvider({
+    sandboxOverrides: {
+      _experimental_createSnapshot: async () => { throw new Error('snapshot failed with token secret'); },
+    },
+  });
+
+  await provider.start(DEFAULT_CONTEXT);
+  const result = await provider.createCheckpoint(DEFAULT_CONTEXT, { name: 'broken' });
+  assert.equal(result.checkpoint.state, 'error');
+  assert.match(result.checkpoint.error, /snapshot failed/);
+
+  const listed = await provider.listCheckpoints(DEFAULT_CONTEXT);
+  assert.equal(listed.checkpoints.length, 1);
+  assert.equal(listed.checkpoints[0].state, 'error');
+  assert.equal('daytonaSnapshotName' in listed.checkpoints[0], false);
+});
+
+test('checkpoint listing is tenant scoped, filterable, newest-first, and hides physical snapshots', async () => {
+  const { provider } = createProvider({
+    sandboxOverrides: {
+      _experimental_createSnapshot: async () => {},
+    },
+  });
+
+  await provider.start(DEFAULT_CONTEXT);
+  await provider.createCheckpoint(DEFAULT_CONTEXT, { name: 'older' });
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await provider.createCheckpoint(DEFAULT_CONTEXT, { name: 'newer' });
+  await provider.start(BILL_CONTEXT);
+  await provider.createCheckpoint(BILL_CONTEXT, { name: 'bill' });
+
+  const listed = await provider.listCheckpoints(DEFAULT_CONTEXT);
+  assert.deepEqual(listed.checkpoints.map((checkpoint) => checkpoint.name), ['newer', 'older']);
+  assert.equal(listed.checkpoints.every((checkpoint) => !('daytonaSnapshotName' in checkpoint)), true);
+
+  const filtered = await provider.listCheckpoints(DEFAULT_CONTEXT, { sandbox: 'default' });
+  assert.equal(filtered.checkpoints.length, 2);
+  assert.deepEqual((await provider.listCheckpoints(BILL_CONTEXT)).checkpoints.map((checkpoint) => checkpoint.name), ['bill']);
+});
+
+test('checkpoint resume uses stored Daytona snapshot and persists target sandbox mapping', async () => {
+  const createInputs = [];
+  const snapshotCalls = [];
+  let createCount = 0;
+  const { provider } = createProvider({
+    sandboxOverrides: {
+      _experimental_createSnapshot: async (name) => snapshotCalls.push(name),
+    },
+    createImpl: async (input, sandbox) => {
+      createInputs.push(input);
+      createCount += 1;
+      return { ...sandbox, id: createCount === 1 ? 'sbx-source' : 'sbx-resumed' };
+    },
+  });
+
+  await provider.start(DEFAULT_CONTEXT);
+  const { checkpoint } = await provider.createCheckpoint(DEFAULT_CONTEXT, { name: 'resume me' });
+  const resumed = await provider.resumeCheckpoint(DEFAULT_CONTEXT, { checkpointId: checkpoint.id, sandbox: 'resumed-sandbox' });
+
+  assert.deepEqual(createInputs[1], { snapshot: snapshotCalls[0] });
+  assert.equal(resumed.workspaceId, 'sbx-resumed');
+  assert.deepEqual(await provider.getStatus({ ...DEFAULT_CONTEXT, sandboxName: 'resumed-sandbox' }), {
+    workspaceId: 'sbx-resumed',
+    state: 'running',
+    previewUrl: null,
+    provider: 'daytona',
+  });
+});
+
+test('checkpoint resume rejects cross-tenant, non-ready, and target collisions', async () => {
+  const { provider } = createProvider({
+    sandboxOverrides: {
+      _experimental_createSnapshot: async () => { throw new Error('cannot create physical snapshot'); },
+    },
+  });
+
+  await provider.start(DEFAULT_CONTEXT);
+  const { checkpoint } = await provider.createCheckpoint(DEFAULT_CONTEXT, { name: 'bad state' });
+  assert.equal(checkpoint.state, 'error');
+
+  await assert.rejects(
+    provider.resumeCheckpoint(BILL_CONTEXT, { checkpointId: checkpoint.id, sandbox: 'new-sandbox' }),
+    /checkpoint not found/,
+  );
+  await assert.rejects(
+    provider.resumeCheckpoint(DEFAULT_CONTEXT, { checkpointId: checkpoint.id, sandbox: 'new-sandbox' }),
+    /is not ready/,
+  );
+
+  await assert.rejects(
+    provider.resumeCheckpoint(DEFAULT_CONTEXT, { checkpointId: 'missing', sandbox: 'new-sandbox' }),
+    /checkpoint not found/,
+  );
+});
+
+test('checkpoint quota and timeout validation happen before Daytona snapshot creation', async () => {
+  let snapshotCalls = 0;
+  const { provider } = createProvider({
+    sandboxOverrides: {
+      _experimental_createSnapshot: async () => { snapshotCalls += 1; },
+    },
+  });
+  const limited = { ...DEFAULT_CONTEXT, capabilities: { maxCheckpoints: 1 } };
+
+  await provider.start(limited);
+  await provider.createCheckpoint(limited, { name: 'one' });
+  await assert.rejects(provider.createCheckpoint(limited, { name: 'two' }), /checkpoint quota exceeded/);
+  assert.equal(snapshotCalls, 1);
+
+  await assert.rejects(provider.createCheckpoint(DEFAULT_CONTEXT, { name: 'bad timeout', timeoutSeconds: 0 }), /timeoutSeconds/);
+});
+
+test('checkpoint resume rejects an existing target sandbox', async () => {
+  const { provider } = createProvider({
+    sandboxOverrides: {
+      _experimental_createSnapshot: async () => {},
+    },
+  });
+
+  await provider.start(DEFAULT_CONTEXT);
+  const { checkpoint } = await provider.createCheckpoint(DEFAULT_CONTEXT, { name: 'ready' });
+  await provider.start({ ...DEFAULT_CONTEXT, sandboxName: 'occupied' });
+  await assert.rejects(
+    provider.resumeCheckpoint(DEFAULT_CONTEXT, { checkpointId: checkpoint.id, sandbox: 'occupied' }),
+    /already exists/,
+  );
+});

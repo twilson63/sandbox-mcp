@@ -12,6 +12,18 @@ export function createSandboxOperations(sandbox: SandboxProvider) {
       return await sandbox.listSnapshots(context);
     },
 
+    async createCheckpoint(input: { sandbox?: string; name?: string; description?: string; timeoutSeconds?: number }, context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.createCheckpoint(context, input);
+    },
+
+    async listCheckpoints(input: { sandbox?: string } = {}, context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.listCheckpoints(context, input.sandbox ? { sandbox: input.sandbox } : undefined);
+    },
+
+    async resumeCheckpoint(input: { checkpointId: string; sandbox: string }, context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.resumeCheckpoint({ ...context, sandboxName: input.sandbox }, input);
+    },
+
     async status(context: SandboxTenantContext = DEFAULT_CONTEXT) {
       return await sandbox.getStatus(context);
     },

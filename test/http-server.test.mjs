@@ -15,6 +15,16 @@ function createOperations() {
     async status() {
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
     },
+    async createCheckpoint(input = {}) {
+      return { checkpoint: { id: 'ckpt-1', name: input.name ?? 'checkpoint', description: input.description, sourceSandboxName: input.sandbox ?? 'default', sourceSandboxId: 'ws-1', state: 'ready', createdAt: '2026-06-23T00:00:00.000Z', updatedAt: '2026-06-23T00:00:00.000Z' } };
+    },
+    async listCheckpoints(input = {}) {
+      return { checkpoints: [{ id: 'ckpt-1', name: 'checkpoint', sourceSandboxName: input.sandbox ?? 'default', sourceSandboxId: 'ws-1', state: 'ready', createdAt: '2026-06-23T00:00:00.000Z', updatedAt: '2026-06-23T00:00:00.000Z' }] };
+    },
+    async resumeCheckpoint(input) {
+      if (input.sandbox === 'occupied') throw new ForbiddenError('Forbidden: sandbox occupied already exists');
+      return { workspaceId: `ws-${input.sandbox}`, state: 'running', previewUrl: null, provider: 'test' };
+    },
     async reset() {
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
     },
@@ -415,4 +425,125 @@ test('server returns 400 for invalid json and invalid request bodies', async (t)
 
   assert.equal(badBody.status, 400);
   assert.deepEqual(await badBody.json(), { error: 'Request body field port must be a positive integer' });
+});
+
+test('checkpoint REST endpoints enforce scopes and wire create/list/resume', async (t) => {
+  const calls = [];
+  const operations = {
+    ...createOperations(),
+    async createCheckpoint(input, context) {
+      calls.push(['create', context.tenantId, context.sandboxName, input]);
+      return { checkpoint: { id: 'ckpt-1', name: input.name, sourceSandboxName: input.sandbox ?? 'default', sourceSandboxId: 'ws-1', state: 'ready', createdAt: 'now', updatedAt: 'now' } };
+    },
+    async listCheckpoints(input, context) {
+      calls.push(['list', context.tenantId, input]);
+      return { checkpoints: [{ id: 'ckpt-1', name: 'first', sourceSandboxName: input.sandbox ?? 'default', sourceSandboxId: 'ws-1', state: 'ready', createdAt: 'now', updatedAt: 'now' }] };
+    },
+    async resumeCheckpoint(input, context) {
+      calls.push(['resume', context.tenantId, context.sandboxName, input]);
+      return { workspaceId: 'ws-resumed', state: 'running', previewUrl: null, provider: 'test' };
+    },
+  };
+  const server = createHttpServer({
+    operations,
+    apiKeys: [
+      { name: 'writer', key: 'writer-secret', scopes: ['write'] },
+      { name: 'reader', key: 'reader-secret', scopes: ['read'] },
+    ],
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const created = await fetch(`${baseUrl}/sandbox/checkpoints`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer writer-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sandbox: 'default', name: 'first', description: 'desc', timeoutSeconds: 10 }),
+  });
+  assert.equal(created.status, 200);
+  assert.equal((await created.json()).checkpoint.name, 'first');
+
+  const listed = await fetch(`${baseUrl}/sandbox/checkpoints?sandbox=default`, { headers: { Authorization: 'Bearer reader-secret' } });
+  assert.equal(listed.status, 200);
+  assert.equal((await listed.json()).checkpoints.length, 1);
+
+  const deniedList = await fetch(`${baseUrl}/sandbox/checkpoints`, { headers: { Authorization: 'Bearer writer-secret' } });
+  assert.equal(deniedList.status, 403);
+
+  const resumed = await fetch(`${baseUrl}/sandbox/resume`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer writer-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ checkpointId: 'ckpt-1', sandbox: 'resumed' }),
+  });
+  assert.equal(resumed.status, 200);
+  assert.equal((await resumed.json()).workspaceId, 'ws-resumed');
+
+  assert.deepEqual(calls, [
+    ['create', 'writer', 'default', { sandbox: 'default', name: 'first', description: 'desc', timeoutSeconds: 10 }],
+    ['list', 'reader', { sandbox: 'default' }],
+    ['resume', 'writer', 'resumed', { checkpointId: 'ckpt-1', sandbox: 'resumed' }],
+  ]);
+});
+
+test('checkpoint REST resume reports target sandbox collision as forbidden', async (t) => {
+  const server = createHttpServer({
+    operations: createOperations(),
+    apiKeys: [{ name: 'writer', key: 'writer-secret', scopes: ['write'] }],
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/sandbox/resume`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer writer-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ checkpointId: 'ckpt-1', sandbox: 'occupied' }),
+  });
+  assert.equal(response.status, 403);
+  assert.match((await response.json()).error, /already exists/);
+});
+
+test('checkpoint REST endpoints pass authenticated tenant for isolation', async (t) => {
+  const checkpoints = new Map();
+  const operations = {
+    ...createOperations(),
+    async createCheckpoint(input, context) {
+      const checkpoint = { id: `${context.tenantId}-ckpt`, name: input.name, sourceSandboxName: input.sandbox ?? 'default', sourceSandboxId: 'ws-1', state: 'ready', createdAt: 'now', updatedAt: 'now' };
+      checkpoints.set(`${context.tenantId}:${checkpoint.id}`, checkpoint);
+      return { checkpoint };
+    },
+    async listCheckpoints(_input, context) {
+      return { checkpoints: [...checkpoints.entries()].filter(([key]) => key.startsWith(`${context.tenantId}:`)).map(([, value]) => value) };
+    },
+    async resumeCheckpoint(input, context) {
+      if (!checkpoints.has(`${context.tenantId}:${input.checkpointId}`)) throw new ForbiddenError('Forbidden: checkpoint not found');
+      return { workspaceId: `ws-${input.sandbox}`, state: 'running', previewUrl: null, provider: 'test' };
+    },
+  };
+  const server = createHttpServer({
+    operations,
+    apiKeys: [
+      { name: 'tenant-a', key: 'a-secret', scopes: ['read', 'write'] },
+      { name: 'tenant-b', key: 'b-secret', scopes: ['read', 'write'] },
+    ],
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const created = await fetch(`${baseUrl}/sandbox/checkpoints`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer a-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'a-only' }),
+  });
+  const checkpointId = (await created.json()).checkpoint.id;
+
+  const bList = await fetch(`${baseUrl}/sandbox/checkpoints`, { headers: { Authorization: 'Bearer b-secret' } });
+  assert.deepEqual((await bList.json()).checkpoints, []);
+
+  const bResume = await fetch(`${baseUrl}/sandbox/resume`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer b-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ checkpointId, sandbox: 'stolen' }),
+  });
+  assert.equal(bResume.status, 403);
 });
