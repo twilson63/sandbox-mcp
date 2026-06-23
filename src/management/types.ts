@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 export const capabilitySchema = z.object({
   maxSandboxes: z.number().int().positive().optional(),
+  maxCheckpoints: z.number().int().positive().optional(),
   persistenceAllowed: z.boolean().optional(),
   customImagesAllowed: z.boolean().optional(),
 }).passthrough();

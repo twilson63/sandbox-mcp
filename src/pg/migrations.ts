@@ -96,6 +96,27 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_jwt_keys_account ON jwt_keys(account_id);
     `,
   },
+  {
+    id: '2026-06-23-sandbox-checkpoints',
+    appliedSql: `
+      CREATE TABLE IF NOT EXISTS sandbox_checkpoints (
+        tenant_id TEXT NOT NULL,
+        checkpoint_id TEXT NOT NULL,
+        logical_name TEXT NOT NULL,
+        description TEXT,
+        source_sandbox_name TEXT NOT NULL,
+        source_sandbox_id TEXT NOT NULL,
+        daytona_snapshot_name TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, checkpoint_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_sandbox_checkpoints_tenant_sandbox
+        ON sandbox_checkpoints (tenant_id, source_sandbox_name);
+    `,
+  },
 
 ];
 

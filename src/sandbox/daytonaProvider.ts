@@ -1,19 +1,24 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 
 import { Daytona } from '@daytona/sdk';
 
 import type { CommandResult } from './command.js';
 import { FileSandboxStateStore } from './fileStateStore.js';
+import { FileSandboxCheckpointStore } from './fileCheckpointStore.js';
 import { LmdbSandboxStateStore } from './lmdbStateStore.js';
+import { LmdbSandboxCheckpointStore } from './lmdbCheckpointStore.js';
 import { PgSandboxStateStore } from './pgStateStore.js';
+import { PgSandboxCheckpointStore } from './pgCheckpointStore.js';
 import { PgLockProvider } from './pgLock.js';
 import { InProcessLockProvider } from './inProcessLock.js';
 import { getSharedPgPool } from '../pg/poolCache.js';
+import { sortCheckpointsNewestFirst, toPublicCheckpoint, type SandboxCheckpointStore } from './checkpointStore.js';
 import type { LockProvider } from './locking.js';
 import type { SandboxStateStore } from './stateStore.js';
 import { ForbiddenError } from '../server/authorization.js';
 import { parseSnapshotConfig, type SnapshotConfig } from './snapshotConfig.js';
-import type { SandboxFileEncoding, SandboxFilePushEntry, SandboxProvider, SandboxPushedFile, SandboxPulledFile, SandboxStartOptions, SandboxSnapshotList, SandboxStatus, SandboxTenantContext } from './types.js';
+import type { CreateCheckpointInput, ListCheckpointsInput, ResumeCheckpointInput, SandboxCheckpointEntry, SandboxFileEncoding, SandboxFilePushEntry, SandboxProvider, SandboxPushedFile, SandboxPulledFile, SandboxStartOptions, SandboxSnapshotList, SandboxStatus, SandboxTenantContext } from './types.js';
 
 type ExecuteResponse = {
   exitCode: number;
@@ -46,6 +51,8 @@ type DaytonaSandbox = {
   delete(timeout?: number): Promise<void>;
   /** Archive the sandbox on the Daytona side (lighter, recoverable). */
   archive(): Promise<void>;
+  /** Experimental Daytona snapshot creation hook. */
+  _experimental_createSnapshot?(name: string, timeout?: number): Promise<void>;
 };
 
 type DaytonaClient = {
@@ -57,6 +64,7 @@ export type DaytonaSandboxProviderOptions = {
   clientFactory?: () => Promise<DaytonaClient>;
   env?: Record<string, string | undefined>;
   stateStore?: SandboxStateStore;
+  checkpointStore?: SandboxCheckpointStore;
   lockProvider?: LockProvider;
 };
 
@@ -84,6 +92,16 @@ function createDefaultStateStore(env: Record<string, string | undefined>): Sandb
   return new FileSandboxStateStore({ env });
 }
 
+function createDefaultCheckpointStore(env: Record<string, string | undefined>): SandboxCheckpointStore {
+  if (env.STATE_BACKEND?.trim() === 'postgres') {
+    return new PgSandboxCheckpointStore({ pool: getSharedPgPool(env) });
+  }
+  if (env.STATE_BACKEND?.trim() === 'lmdb') {
+    return new LmdbSandboxCheckpointStore({ env });
+  }
+  return new FileSandboxCheckpointStore({ env });
+}
+
 function createDefaultLockProvider(env: Record<string, string | undefined>): LockProvider {
   // Only Postgres gives us cross-replica serialization. LMDB/file remain
   // single-node, so the in-process mutex is sufficient there.
@@ -104,6 +122,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   private readonly clientFactory?: () => Promise<DaytonaClient>;
   private readonly env: Record<string, string | undefined>;
   private readonly stateStore: SandboxStateStore;
+  private readonly checkpointStore: SandboxCheckpointStore;
   private readonly lockProvider: LockProvider;
   private readonly snapshotConfig: SnapshotConfig;
 
@@ -111,6 +130,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     this.clientFactory = options.clientFactory;
     this.env = options.env ?? process.env;
     this.stateStore = options.stateStore ?? createDefaultStateStore(this.env);
+    this.checkpointStore = options.checkpointStore ?? createDefaultCheckpointStore(this.env);
     this.lockProvider = options.lockProvider ?? createDefaultLockProvider(this.env);
     this.snapshotConfig = parseSnapshotConfig(this.env);
   }
@@ -134,6 +154,104 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       snapshots: this.snapshotConfig.allowedSnapshots.map((name) => ({ name })),
       ...(this.snapshotConfig.defaultSnapshot ? { defaultSnapshot: this.snapshotConfig.defaultSnapshot } : {}),
     };
+  }
+
+  async createCheckpoint(context: SandboxTenantContext, input: CreateCheckpointInput): Promise<{ checkpoint: ReturnType<typeof toPublicCheckpoint> }> {
+    return await this.lockProvider.withLock(this.contextKey(context), async () => {
+      const sandboxName = this.sandboxName({ ...context, sandboxName: input.sandbox ?? context.sandboxName });
+      const sourceContext = { ...context, sandboxName };
+      const sourceSandboxId = await this.getSandboxId(sourceContext);
+      if (!sourceSandboxId) throw new ForbiddenError(`Forbidden: sandbox ${sandboxName} is not started`);
+
+      await this.enforceCheckpointCreationLimits(context);
+      const logicalName = this.validateCheckpointName(input.name);
+      const timeoutSeconds = this.resolveCheckpointTimeout(input.timeoutSeconds);
+      const now = new Date().toISOString();
+      const entry: SandboxCheckpointEntry = {
+        tenantId: context.tenantId,
+        id: randomUUID(),
+        name: logicalName,
+        ...(input.description?.trim() ? { description: input.description.trim().slice(0, 500) } : {}),
+        sourceSandboxName: sandboxName,
+        sourceSandboxId,
+        daytonaSnapshotName: this.generateDaytonaCheckpointName(context.tenantId, logicalName),
+        state: 'creating',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await this.checkpointStore.create(entry);
+      try {
+        const sandbox = await this.requireSandbox(sourceContext);
+        if (!sandbox._experimental_createSnapshot) {
+          throw new Error('Daytona SDK does not support checkpoint creation');
+        }
+        await sandbox._experimental_createSnapshot(entry.daytonaSnapshotName, timeoutSeconds);
+        const readyAt = new Date().toISOString();
+        await this.checkpointStore.update(context.tenantId, entry.id, { state: 'ready', updatedAt: readyAt, error: undefined });
+        return { checkpoint: toPublicCheckpoint({ ...entry, state: 'ready', updatedAt: readyAt }) };
+      } catch (error) {
+        const message = this.safeErrorMessage(error);
+        const updatedAt = new Date().toISOString();
+        await this.checkpointStore.update(context.tenantId, entry.id, { state: 'error', error: message, updatedAt });
+        return { checkpoint: toPublicCheckpoint({ ...entry, state: 'error', error: message, updatedAt }) };
+      }
+    });
+  }
+
+  async listCheckpoints(context: SandboxTenantContext, input: ListCheckpointsInput = {}): Promise<{ checkpoints: ReturnType<typeof toPublicCheckpoint>[] }> {
+    const sandboxName = input.sandbox?.trim();
+    const entries = await this.checkpointStore.list(context.tenantId, sandboxName ? { sandboxName } : undefined);
+    return { checkpoints: sortCheckpointsNewestFirst(entries).filter((entry) => entry.state !== 'deleted').map(toPublicCheckpoint) };
+  }
+
+  async resumeCheckpoint(context: SandboxTenantContext, input: ResumeCheckpointInput): Promise<SandboxStatus> {
+    const targetSandboxName = this.validateTargetSandboxName(input.sandbox);
+    const targetContext = { ...context, sandboxName: targetSandboxName };
+    return await this.lockProvider.withLock(this.contextKey(targetContext), async () => {
+      const checkpoint = await this.checkpointStore.get(context.tenantId, input.checkpointId);
+      if (!checkpoint || checkpoint.state === 'deleted') throw new ForbiddenError('Forbidden: checkpoint not found');
+      if (checkpoint.state !== 'ready') throw new ForbiddenError(`Forbidden: checkpoint ${input.checkpointId} is not ready`);
+      if (await this.getSandboxId(targetContext)) throw new ForbiddenError(`Forbidden: sandbox ${targetSandboxName} already exists`);
+      if (!this.env.DAYTONA_API_KEY) {
+        return { workspaceId: null, state: 'error', previewUrl: null, provider: 'daytona', error: 'Missing DAYTONA_API_KEY' };
+      }
+
+      try {
+        await this.enforceSandboxCreationLimits(targetContext);
+        const client = await this.getClient();
+        const sandbox = await client.create({ snapshot: checkpoint.daytonaSnapshotName });
+        const createdSandboxId = sandbox.id ?? null;
+        if (!createdSandboxId) {
+          return { workspaceId: null, state: 'error', previewUrl: null, provider: 'daytona', error: 'Daytona sandbox creation did not return an id' };
+        }
+        this.sandboxes.set(this.contextKey(targetContext), sandbox);
+        try {
+          await this.waitUntilUsable(sandbox);
+        } catch (readinessError) {
+          this.sandboxes.delete(this.contextKey(targetContext));
+          this.ephemeralSandboxIds.delete(this.contextKey(targetContext));
+          await this.stateStore.clear(context.tenantId, targetSandboxName);
+          return {
+            workspaceId: null,
+            state: 'error',
+            previewUrl: null,
+            provider: 'daytona',
+            error: `Sandbox created but did not become usable: ${readinessError instanceof Error ? readinessError.message : String(readinessError)}`,
+          };
+        }
+        if (this.isPersistenceAllowed(targetContext)) {
+          await this.stateStore.setSandboxId(context.tenantId, targetSandboxName, createdSandboxId);
+          this.ephemeralSandboxIds.delete(this.contextKey(targetContext));
+        } else {
+          this.ephemeralSandboxIds.set(this.contextKey(targetContext), createdSandboxId);
+        }
+        return await this.getStatus(targetContext);
+      } catch (error) {
+        if (error instanceof ForbiddenError) throw error;
+        return { workspaceId: null, state: 'error', previewUrl: null, provider: 'daytona', error: error instanceof Error ? error.message : 'Unknown Daytona error' };
+      }
+    });
   }
 
   async reset(context: SandboxTenantContext): Promise<SandboxStatus> {
@@ -538,6 +656,56 @@ export class DaytonaSandboxProvider implements SandboxProvider {
 
   private isPersistenceAllowed(context: SandboxTenantContext): boolean {
     return context.capabilities?.persistenceAllowed !== false;
+  }
+
+  private async enforceCheckpointCreationLimits(context: SandboxTenantContext): Promise<void> {
+    const maxCheckpoints = context.capabilities?.maxCheckpoints ?? this.parseOptionalEnvInt('SANDBOX_MAX_CHECKPOINTS_PER_TENANT');
+    if (!maxCheckpoints) return;
+    const currentCount = await this.checkpointStore.countTenantCheckpoints(context.tenantId);
+    if (currentCount >= maxCheckpoints) {
+      throw new ForbiddenError(`Forbidden: checkpoint quota exceeded for tenant ${context.tenantId} (maxCheckpoints=${maxCheckpoints})`);
+    }
+  }
+
+  private validateCheckpointName(name: string | undefined): string {
+    const value = name?.trim();
+    if (!value) throw new ForbiddenError('Forbidden: checkpoint name is required');
+    if (value.length > 80) throw new ForbiddenError('Forbidden: checkpoint name must be at most 80 characters');
+    return value;
+  }
+
+  private validateTargetSandboxName(name: string | undefined): string {
+    const value = name?.trim();
+    if (!value) throw new ForbiddenError('Forbidden: target sandbox name is required');
+    if (value.length > 120) throw new ForbiddenError('Forbidden: target sandbox name must be at most 120 characters');
+    return value;
+  }
+
+  private resolveCheckpointTimeout(timeoutSeconds: number | undefined): number {
+    const fallback = this.parseEnvInt('SANDBOX_CHECKPOINT_TIMEOUT_SECONDS', 300);
+    if (timeoutSeconds === undefined) return Math.max(1, fallback);
+    if (!Number.isInteger(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds > 3600) {
+      throw new ForbiddenError('Forbidden: timeoutSeconds must be a positive integer no greater than 3600');
+    }
+    return timeoutSeconds;
+  }
+
+  private parseOptionalEnvInt(key: string): number | undefined {
+    const raw = this.env[key];
+    if (raw === undefined || raw === '') return undefined;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+
+  private generateDaytonaCheckpointName(tenantId: string, logicalName: string): string {
+    const tenantHash = createHash('sha256').update(tenantId).digest('hex').slice(0, 12);
+    const safeName = logicalName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'checkpoint';
+    return `smcp-ckpt-${tenantHash}-${safeName}-${randomUUID()}`;
+  }
+
+  private safeErrorMessage(error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error);
+    return message.replace(/daytona[A-Za-z0-9_-]{12,}/gi, '[redacted]').slice(0, 500) || 'Checkpoint operation failed';
   }
 
   private formatPulledFile(path: string, buffer: Buffer, encoding: SandboxFileEncoding): SandboxPulledFile {

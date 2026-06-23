@@ -38,6 +38,35 @@ export function createMcpServer(
   );
 
   server.tool(
+    'sandbox_create_checkpoint',
+    'Create a tenant-owned checkpoint from a running sandbox. Returns a public checkpoint object.',
+    {
+      sandbox: z.string().optional().describe('Source sandbox name, defaults to default'),
+      name: z.string().min(1).describe('Logical checkpoint name'),
+      description: z.string().optional().describe('Optional checkpoint description'),
+      timeoutSeconds: z.number().int().positive().optional().describe('Checkpoint creation timeout in seconds'),
+    } as any,
+    async (args: any) => withScope('write', 'sandbox_create_checkpoint', args?.sandbox, async () => textResult(await operations.createCheckpoint(args, withSandbox(context, args?.sandbox)))),
+  );
+
+  server.tool(
+    'sandbox_list_checkpoints',
+    'List tenant-owned checkpoints. Optionally filter by source sandbox name. Sorted newest-first.',
+    { sandbox: z.string().optional().describe('Optional source sandbox filter') } as any,
+    async (args: any) => withScope('read', 'sandbox_list_checkpoints', args?.sandbox, async () => textResult(await operations.listCheckpoints({ sandbox: args?.sandbox }, context))),
+  );
+
+  server.tool(
+    'sandbox_resume_checkpoint',
+    'Resume a ready checkpoint into a new named sandbox. In-place restore is not supported.',
+    {
+      checkpointId: z.string().min(1).describe('Checkpoint id returned by sandbox_create_checkpoint/list_checkpoints'),
+      sandbox: z.string().min(1).describe('New target sandbox name'),
+    } as any,
+    async (args: any) => withScope('write', 'sandbox_resume_checkpoint', args?.sandbox, async () => textResult(await operations.resumeCheckpoint(args, withSandbox(context, args?.sandbox)))),
+  );
+
+  server.tool(
     'sandbox_status',
     'Get the current sandbox status.',
     { sandbox: z.string().optional().describe('Optional sandbox name, defaults to default') } as any,

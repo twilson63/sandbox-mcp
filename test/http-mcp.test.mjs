@@ -19,6 +19,18 @@ function createOperations(calls = []) {
     async status() {
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
     },
+    async createCheckpoint(input = {}) {
+      calls.push(['createCheckpoint', input]);
+      return { checkpoint: { id: 'ckpt-1', name: input.name ?? 'checkpoint', sourceSandboxName: input.sandbox ?? 'default', sourceSandboxId: 'ws-1', state: 'ready', createdAt: 'now', updatedAt: 'now' } };
+    },
+    async listCheckpoints(input = {}) {
+      calls.push(['listCheckpoints', input]);
+      return { checkpoints: [{ id: 'ckpt-1', name: 'checkpoint', sourceSandboxName: input.sandbox ?? 'default', sourceSandboxId: 'ws-1', state: 'ready', createdAt: 'now', updatedAt: 'now' }] };
+    },
+    async resumeCheckpoint(input) {
+      calls.push(['resumeCheckpoint', input]);
+      return { workspaceId: `ws-${input.sandbox}`, state: 'running', previewUrl: null, provider: 'test' };
+    },
     async reset() {
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
     },
@@ -76,6 +88,9 @@ test('HTTP MCP endpoint supports authenticated tool listing and calls', async (t
   assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_status'));
   assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_reset'));
   assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_list_snapshots'));
+  assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_create_checkpoint'));
+  assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_list_checkpoints'));
+  assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_resume_checkpoint'));
 
   const snapshots = await client.callTool({ name: 'sandbox_list_snapshots', arguments: {} });
   assert.deepEqual(JSON.parse(snapshots.content[0].text), {
@@ -145,4 +160,42 @@ test('HTTP MCP endpoint enforces tool scopes', async (t) => {
   const denied = await client.callTool({ name: 'sandbox_run_command', arguments: { command: 'pwd' } });
   assert.equal(denied.isError, true);
   assert.match(denied.content[0].text, /missing required scope exec/i);
+});
+
+test('HTTP MCP checkpoint tools create, list, and resume with scope enforcement', async (t) => {
+  const calls = [];
+  const server = createHttpServer({
+    operations: createOperations(calls),
+    apiKeys: [
+      { name: 'full', key: 'full-secret', scopes: ['read', 'write', 'exec'] },
+      { name: 'read-only', key: 'read-secret', scopes: ['read'] },
+    ],
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const port = server.address().port;
+
+  const client = new Client({ name: 'http-mcp-checkpoint-test', version: '1.0.0' }, { capabilities: {} });
+  const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+    requestInit: { headers: { Authorization: 'Bearer full-secret' } },
+  });
+  t.after(async () => { await transport.close(); });
+  await client.connect(transport);
+
+  const created = await client.callTool({ name: 'sandbox_create_checkpoint', arguments: { sandbox: 'default', name: 'first' } });
+  assert.equal(JSON.parse(created.content[0].text).checkpoint.id, 'ckpt-1');
+  const listed = await client.callTool({ name: 'sandbox_list_checkpoints', arguments: { sandbox: 'default' } });
+  assert.equal(JSON.parse(listed.content[0].text).checkpoints.length, 1);
+  const resumed = await client.callTool({ name: 'sandbox_resume_checkpoint', arguments: { checkpointId: 'ckpt-1', sandbox: 'resumed' } });
+  assert.equal(JSON.parse(resumed.content[0].text).workspaceId, 'ws-resumed');
+
+  const readClient = new Client({ name: 'http-mcp-checkpoint-scope-test', version: '1.0.0' }, { capabilities: {} });
+  const readTransport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+    requestInit: { headers: { Authorization: 'Bearer read-secret' } },
+  });
+  t.after(async () => { await readTransport.close(); });
+  await readClient.connect(readTransport);
+  const deniedCreate = await readClient.callTool({ name: 'sandbox_create_checkpoint', arguments: { name: 'denied' } });
+  assert.equal(deniedCreate.isError, true);
+  assert.match(deniedCreate.content[0].text, /missing required scope write/i);
 });
