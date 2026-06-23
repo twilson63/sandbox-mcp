@@ -10,6 +10,14 @@ import { LmdbSandboxStateStore } from '../dist/sandbox/lmdbStateStore.js';
 import { importLegacyFilesToLmdb } from '../dist/sandbox/lmdbMigrate.js';
 import { apiKeyPrefix } from '../dist/management/index.js';
 
+const TEST_PUBLIC_JWK = {
+  kty: 'EC',
+  crv: 'P-256',
+  x: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  y: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+  alg: 'ES256',
+};
+
 function writeLegacyStateFile(dir, state) {
   writeFileSync(join(dir, 'sandbox-state.json'), JSON.stringify(state));
 }
@@ -34,6 +42,7 @@ test('migration: imports legacy v2 sandbox state + managed keys into LMDB verbat
   const fileStore = new FileManagedIdentityStore({ filePath: join(legacyDir, 'managed.json') });
   const account = await fileStore.createAccount({ slug: 'migrated-team', displayName: 'Migrated', capabilities: { maxSandboxes: 3 } });
   const key = await fileStore.createKey({ accountId: account.accountId, name: 'primary' });
+  const jwtKey = await fileStore.createJwtKey({ accountId: account.accountId, name: 'jwt-primary', publicKey: TEST_PUBLIC_JWK, scopes: ['read'] });
   // Ensure the file is flushed to disk (File adapter writes on each mutation).
   readFileSync(join(legacyDir, 'managed.json'), 'utf8');
 
@@ -51,6 +60,7 @@ test('migration: imports legacy v2 sandbox state + managed keys into LMDB verbat
   assert.equal(result.importedSandboxes, 3);
   assert.equal(result.importedAccounts, 1);
   assert.equal(result.importedKeys, 1);
+  assert.equal(result.importedJwtKeys, 1);
 
   // State imported verbatim.
   assert.equal(await stateStore.getSandboxId('default', 'default'), 'sbx-tom');
@@ -66,6 +76,9 @@ test('migration: imports legacy v2 sandbox state + managed keys into LMDB verbat
   assert.ok(importedKey, 'keyId preserved across migration');
   assert.equal(importedKey?.secretHash, key.record.secretHash, 'secretHash preserved — no re-issue');
   assert.equal((await identityStore.getKeyBySecret(key.plaintextSecret))?.keyId, key.record.keyId);
+  const importedJwtKey = await identityStore.getJwtKey(jwtKey.record.keyId);
+  assert.equal(importedJwtKey?.name, 'jwt-primary');
+  assert.deepEqual(importedJwtKey?.scopes, ['read']);
 
   // Prefix index rebuilt for the migrated key.
   const candidates = await identityStore.getKeyByPrefix(apiKeyPrefix(key.plaintextSecret));

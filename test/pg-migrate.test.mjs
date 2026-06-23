@@ -10,6 +10,14 @@ import { PgManagedIdentityStore } from '../dist/management/pgStore.js';
 import { PgSandboxStateStore } from '../dist/sandbox/pgStateStore.js';
 import { importLegacyFilesToPostgres } from '../dist/sandbox/pgMigrate.js';
 
+const TEST_PUBLIC_JWK = {
+  kty: 'EC',
+  crv: 'P-256',
+  x: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  y: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+  alg: 'ES256',
+};
+
 function createPglitePool(db) {
   return {
     async query(text, params) {
@@ -99,6 +107,20 @@ test('HS-2 migration: legacy v2 multi-tenant state + managed file imports into P
             lastUsedAt: null,
           },
         ],
+        jwtKeys: [
+          {
+            keyId: 'jk1',
+            accountId: 'a1',
+            name: 'jwt-primary',
+            publicKey: TEST_PUBLIC_JWK,
+            status: 'active',
+            scopes: ['read'],
+            capabilityOverrides: {},
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            lastUsedAt: null,
+          },
+        ],
       }),
     );
 
@@ -110,6 +132,7 @@ test('HS-2 migration: legacy v2 multi-tenant state + managed file imports into P
     assert.equal(result.importedSandboxes, 3);
     assert.equal(result.importedAccounts, 1);
     assert.equal(result.importedKeys, 1);
+    assert.equal(result.importedJwtKeys, 1);
 
     assert.equal(await backend.stateStore.getSandboxId('tom', 'default'), 'tom-sbx');
     assert.equal(await backend.stateStore.getSandboxId('tom', 'crm'), 'tom-crm');
@@ -118,6 +141,8 @@ test('HS-2 migration: legacy v2 multi-tenant state + managed file imports into P
 
     assert.equal((await backend.identityStore.getAccount('a1'))?.slug, 'team-one');
     assert.equal((await backend.identityStore.getKey('k1'))?.name, 'primary');
+    assert.equal((await backend.identityStore.getJwtKey('jk1'))?.name, 'jwt-primary');
+    assert.deepEqual((await backend.identityStore.getJwtKey('jk1'))?.scopes, ['read']);
   } finally {
     await backend.close();
   }

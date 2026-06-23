@@ -7,9 +7,13 @@ function createTenantAwareOperations() {
   const calls = [];
 
   const operations = {
-    async start(context) {
-      calls.push(['start', context.tenantId, context.sandboxName]);
+    async start(input = {}, context) {
+      calls.push(['start', context.tenantId, context.sandboxName, input.snapshot]);
       return { workspaceId: `ws-${context.tenantId}-${context.sandboxName}`, state: 'running', previewUrl: null, provider: 'test' };
+    },
+    async listSnapshots(context) {
+      calls.push(['listSnapshots', context.tenantId, context.sandboxName]);
+      return { snapshots: [] };
     },
     async status(context) {
       calls.push(['status', context.tenantId, context.sandboxName]);

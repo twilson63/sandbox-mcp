@@ -212,6 +212,86 @@ test('start creates sandbox once and reports running status', async () => {
   assert.deepEqual(second, first);
 });
 
+test('listSnapshots returns configured allowed snapshots and default', async () => {
+  const { provider } = createProvider({
+    env: {
+      DAYTONA_API_KEY: 'daytona-key',
+      SANDBOX_ALLOWED_SNAPSHOTS: 'daytona-small,browser,node',
+      SANDBOX_DEFAULT_SNAPSHOT: 'browser',
+    },
+  });
+
+  assert.deepEqual(await provider.listSnapshots(DEFAULT_CONTEXT), {
+    snapshots: [{ name: 'daytona-small' }, { name: 'browser' }, { name: 'node' }],
+    defaultSnapshot: 'browser',
+  });
+});
+
+test('start passes selected allowed snapshot to Daytona create', async () => {
+  const createInputs = [];
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_ALLOWED_SNAPSHOTS: 'browser,node' },
+    createImpl: async (input, sandbox) => {
+      createInputs.push(input);
+      return sandbox;
+    },
+  });
+
+  const status = await provider.start(DEFAULT_CONTEXT, { snapshot: 'browser' });
+  assert.equal(status.state, 'running');
+  assert.deepEqual(createInputs, [{ snapshot: 'browser' }]);
+});
+
+test('start uses configured default snapshot when none is requested', async () => {
+  const createInputs = [];
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_ALLOWED_SNAPSHOTS: 'daytona-small,browser', SANDBOX_DEFAULT_SNAPSHOT: 'daytona-small' },
+    createImpl: async (input, sandbox) => {
+      createInputs.push(input);
+      return sandbox;
+    },
+  });
+
+  const status = await provider.start(DEFAULT_CONTEXT);
+  assert.equal(status.state, 'running');
+  assert.deepEqual(createInputs, [{ snapshot: 'daytona-small' }]);
+});
+
+test('start rejects disallowed snapshot without creating a Daytona sandbox', async () => {
+  let createCalls = 0;
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_ALLOWED_SNAPSHOTS: 'browser' },
+    createImpl: async (_input, sandbox) => {
+      createCalls += 1;
+      return sandbox;
+    },
+  });
+
+  await assert.rejects(
+    provider.start(DEFAULT_CONTEXT, { snapshot: 'node' }),
+    /Forbidden: snapshot node is not allowed/,
+  );
+  assert.equal(createCalls, 0);
+});
+
+test('start rejects snapshot selection when sandbox already exists', async () => {
+  let createCalls = 0;
+  const { provider } = createProvider({
+    env: { DAYTONA_API_KEY: 'daytona-key', SANDBOX_ALLOWED_SNAPSHOTS: 'browser,node' },
+    createImpl: async (_input, sandbox) => {
+      createCalls += 1;
+      return sandbox;
+    },
+  });
+
+  await provider.start(DEFAULT_CONTEXT, { snapshot: 'browser' });
+  await assert.rejects(
+    provider.start(DEFAULT_CONTEXT, { snapshot: 'browser' }),
+    /snapshot can only be selected when creating a new sandbox/,
+  );
+  assert.equal(createCalls, 1, 'existing sandbox should not be recreated');
+});
+
 test('phase 2 groundwork stores different sandbox ids per tenant in memory and on disk', async () => {
   const stateDir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-state-'));
   let counter = 0;

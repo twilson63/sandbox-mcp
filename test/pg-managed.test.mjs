@@ -9,6 +9,14 @@ import { PGlite } from '@electric-sql/pglite';
 import { PgManagedIdentityStore } from '../dist/management/pgStore.js';
 import { assertManagedIdentityStoreConformance } from './conformance/managedIdentity.mjs';
 
+const TEST_PUBLIC_JWK = {
+  kty: 'EC',
+  crv: 'P-256',
+  x: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  y: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+  alg: 'ES256',
+};
+
 /**
  * pglite-backed PgPool shim: a single shared in-process connection. The
  * managed-identity conformance tests are sequential awaits (no cross-connection
@@ -106,4 +114,15 @@ test('PgManagedIdentityStore: importRaw is idempotent and preserves secret hashe
   assert.equal(after.secretHash, before.secretHash);
   assert.equal(after.keyPrefix, before.keyPrefix);
   assert.equal((await store.getKeyBySecret(key.plaintextSecret))?.keyId, after.keyId);
+});
+
+test('PgManagedIdentityStore: JWT key scopes round-trip through JSONB create/update', async () => {
+  const store = makePgStore();
+  const account = await store.createAccount({ slug: 'jwt-jsonb-team', displayName: 'JWT JSONB' });
+  const created = await store.createJwtKey({ accountId: account.accountId, name: 'jwt', publicKey: TEST_PUBLIC_JWK, scopes: ['read'] });
+  assert.deepEqual((await store.getJwtKey(created.record.keyId))?.scopes, ['read']);
+
+  const updated = await store.updateJwtKey(created.record.keyId, { scopes: ['read', 'exec'] });
+  assert.deepEqual(updated?.scopes, ['read', 'exec']);
+  assert.deepEqual((await store.listJwtKeys(account.accountId))[0]?.scopes, ['read', 'exec']);
 });

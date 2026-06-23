@@ -9,9 +9,13 @@ const BILL_CONTEXT = { tenantId: 'bill' };
 function createSandboxStub() {
   const calls = [];
   const sandbox = {
-    async start(context) {
-      calls.push(['start', context.tenantId]);
+    async start(context, options = {}) {
+      calls.push(['start', context.tenantId, options.snapshot]);
       return { workspaceId: `ws-${context.tenantId}`, state: 'running', previewUrl: null, provider: 'stub' };
+    },
+    async listSnapshots(context) {
+      calls.push(['listSnapshots', context.tenantId]);
+      return { snapshots: [{ name: 'browser' }], defaultSnapshot: 'browser' };
     },
     async getStatus(context) {
       calls.push(['getStatus', context.tenantId]);
@@ -57,15 +61,20 @@ function createSandboxStub() {
   return { sandbox, calls };
 }
 
-test('operations delegate start, status, and reset with tenant context', async () => {
+test('operations delegate start, snapshots, status, and reset with tenant context', async () => {
   const { sandbox, calls } = createSandboxStub();
   const operations = createSandboxOperations(sandbox);
 
-  assert.deepEqual(await operations.start(BILL_CONTEXT), {
+  assert.deepEqual(await operations.start({ snapshot: 'browser' }, BILL_CONTEXT), {
     workspaceId: 'ws-bill',
     state: 'running',
     previewUrl: null,
     provider: 'stub',
+  });
+
+  assert.deepEqual(await operations.listSnapshots(BILL_CONTEXT), {
+    snapshots: [{ name: 'browser' }],
+    defaultSnapshot: 'browser',
   });
 
   assert.deepEqual(await operations.status(BILL_CONTEXT), {
@@ -82,7 +91,7 @@ test('operations delegate start, status, and reset with tenant context', async (
     provider: 'stub',
   });
 
-  assert.deepEqual(calls, [['start', 'bill'], ['getStatus', 'bill'], ['reset', 'bill']]);
+  assert.deepEqual(calls, [['start', 'bill', 'browser'], ['listSnapshots', 'bill'], ['getStatus', 'bill'], ['reset', 'bill']]);
 });
 
 test('operations normalize listFiles/readFile/writeFile payloads', async () => {

@@ -6,6 +6,10 @@ import type {
   ManagedApiKeyRecord,
   UpdateManagedAccountInput,
   UpdateManagedApiKeyInput,
+  JwtKeyRecord,
+  CreateManagedJwtKeyInput,
+  CreatedManagedJwtKey,
+  UpdateManagedJwtKeyInput,
 } from './types.js';
 
 export interface ManagedIdentityStore {
@@ -14,7 +18,7 @@ export interface ManagedIdentityStore {
   getAccountBySlug(slug: string): Promise<ManagedAccount | null>;
   listAccounts(): Promise<ManagedAccount[]>;
   updateAccount(accountId: string, patch: UpdateManagedAccountInput): Promise<ManagedAccount | null>;
-  deleteAccount(accountId: string): Promise<{ deleted: boolean; cascadedKeys: number }>;
+  deleteAccount(accountId: string): Promise<{ deleted: boolean; cascadedKeys: number; cascadedJwtKeys?: number }>;
   createKey(input: CreateManagedApiKeyInput): Promise<CreatedManagedApiKey>;
   getKey(keyId: string): Promise<ManagedApiKeyRecord | null>;
   getKeyBySecret(secret: string): Promise<ManagedApiKeyRecord | null>;
@@ -31,4 +35,13 @@ export interface ManagedIdentityStore {
   updateKey(keyId: string, patch: UpdateManagedApiKeyInput): Promise<ManagedApiKeyRecord | null>;
   rotateKey(keyId: string): Promise<CreatedManagedApiKey | null>;
   deleteKey(keyId: string): Promise<boolean>;
+
+  // ─── JWT key management ────────────────────────────────────────────────────
+
+  createJwtKey(input: CreateManagedJwtKeyInput): Promise<CreatedManagedJwtKey>;
+  getJwtKey(keyId: string): Promise<JwtKeyRecord | null>;
+  listJwtKeys(accountId: string): Promise<JwtKeyRecord[]>;
+  updateJwtKey(keyId: string, patch: UpdateManagedJwtKeyInput): Promise<JwtKeyRecord | null>;
+  deleteJwtKey(keyId: string): Promise<boolean>;
+  getJwtKeyByKeyId(keyId: string): Promise<JwtKeyRecord | null>;
 }

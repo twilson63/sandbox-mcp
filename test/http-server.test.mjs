@@ -2,16 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createHttpServer } from '../dist/server/httpServer.js';
+import { ForbiddenError } from '../dist/server/authorization.js';
 
 function createOperations() {
   return {
-    async start() {
-      return { workspaceId: 'ws-1', state: 'running', previewUrl: null, provider: 'test' };
+    async start(input = {}) {
+      return { workspaceId: 'ws-1', state: 'running', previewUrl: null, provider: 'test', ...(input.snapshot ? { snapshot: input.snapshot } : {}) };
+    },
+    async listSnapshots() {
+      return { snapshots: [{ name: 'browser' }, { name: 'node' }], defaultSnapshot: 'browser' };
     },
     async status() {
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
     },
     async reset() {
+      return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
+    },
+    async destroy() {
+      return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
+    },
+    async archive() {
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
     },
     async listFiles(input = {}) {
@@ -137,6 +147,75 @@ test('protected endpoint works with valid bearer auth', async (t) => {
   });
 });
 
+test('snapshots endpoint requires read scope and returns allowed snapshots', async (t) => {
+  const { server, baseUrl } = await startServer();
+  t.after(() => server.close());
+
+  const response = await fetch(`${baseUrl}/sandbox/snapshots`, {
+    headers: { Authorization: 'Bearer secret' },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    snapshots: [{ name: 'browser' }, { name: 'node' }],
+    defaultSnapshot: 'browser',
+  });
+});
+
+test('snapshots endpoint rejects credentials without read scope', async (t) => {
+  const server = createHttpServer({
+    operations: createOperations(),
+    apiKeys: [{ name: 'writer', key: 'writer-secret', scopes: ['write'] }],
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const port = server.address().port;
+
+  const response = await fetch(`http://127.0.0.1:${port}/sandbox/snapshots`, {
+    headers: { Authorization: 'Bearer writer-secret' },
+  });
+
+  assert.equal(response.status, 403);
+  assert.match((await response.json()).error, /missing required scope read/);
+});
+
+test('start endpoint passes allowed snapshot and reports disallowed snapshot errors', async (t) => {
+  const calls = [];
+  const operations = {
+    ...createOperations(),
+    async start(input = {}) {
+      calls.push(input);
+      if (input.snapshot === 'bad') throw new ForbiddenError('Forbidden: snapshot bad is not allowed');
+      return { workspaceId: 'ws-1', state: 'running', previewUrl: null, provider: 'test', snapshot: input.snapshot ?? null };
+    },
+  };
+  const server = createHttpServer({
+    operations,
+    apiKeys: [{ name: 'test-client', key: 'secret', scopes: ['read', 'write', 'exec'] }],
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const ok = await fetch(`${baseUrl}/sandbox/start`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sandbox: 'browser-session', snapshot: 'browser' }),
+  });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { workspaceId: 'ws-1', state: 'running', previewUrl: null, provider: 'test', snapshot: 'browser' });
+  assert.deepEqual(calls[0], { snapshot: 'browser' });
+
+  const denied = await fetch(`${baseUrl}/sandbox/start`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ snapshot: 'bad' }),
+  });
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { error: 'Forbidden: snapshot bad is not allowed' });
+});
+
 test('reset endpoint works with valid bearer auth', async (t) => {
   const { server, baseUrl } = await startServer();
   t.after(() => server.close());
@@ -153,6 +232,62 @@ test('reset endpoint works with valid bearer auth', async (t) => {
     previewUrl: null,
     provider: 'test',
   });
+});
+
+test('destroy endpoint works with valid bearer auth', async (t) => {
+  const { server, baseUrl } = await startServer();
+  t.after(() => server.close());
+
+  const response = await fetch(`${baseUrl}/sandbox/destroy`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer secret' },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    workspaceId: null,
+    state: 'not_started',
+    previewUrl: null,
+    provider: 'test',
+  });
+});
+
+test('archive endpoint works with valid bearer auth', async (t) => {
+  const { server, baseUrl } = await startServer();
+  t.after(() => server.close());
+
+  const response = await fetch(`${baseUrl}/sandbox/archive`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer secret' },
+  });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    workspaceId: null,
+    state: 'not_started',
+    previewUrl: null,
+    provider: 'test',
+  });
+});
+
+test('destroy/archive require the write scope (read-only key denied)', async (t) => {
+  const server = createHttpServer({
+    operations: createOperations(),
+    apiKeys: [{ name: 'reader', key: 'reader-secret', scopes: ['read'] }],
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  t.after(() => server.close());
+
+  for (const path of ['/sandbox/destroy', '/sandbox/archive', '/sandbox/reset']) {
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer reader-secret' },
+    });
+    assert.equal(res.status, 403, `${path} should be 403 for read-only key`);
+    assert.match((await res.json()).error, /missing required scope write/);
+  }
 });
 
 test('write-file validates JSON body and returns bytes', async (t) => {

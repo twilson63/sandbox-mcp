@@ -36,3 +36,85 @@ export async function verifyApiKeySecret(secret: string, encodedHash: string): P
 export function apiKeyPrefix(secret: string): string {
   return secret.slice(0, Math.min(secret.length, 12));
 }
+// ─── JWT helpers (used by auth layer) ────────────────────────────────────────
+
+import type { JwtKeyRecord } from './types.js';
+
+/**
+ * Minimal JWT shape extracted from the encoded header / payload.
+ */
+export type JwtPayload = {
+  iss?: unknown;
+  sub?: unknown;
+  exp?: unknown;
+  scopes?: unknown;
+  capabilities?: unknown;
+};
+
+export type JwtHeader = {
+  alg: string;
+  kid: string;
+  typ?: string;
+};
+
+/**
+ * Quick heuristic to check whether a string looks like a JWT
+ * (three base64url segments separated by dots).
+ */
+export function looksLikeJwt(token: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  return parts.every((p) => /^[A-Za-z0-9_-]+$/.test(p) && p.length > 0);
+}
+
+/**
+ * Base64url-decode a JWT segment.
+ */
+export function base64urlDecode(str: string): string {
+  let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
+  while (base64.length % 4) base64 += '=';
+  return Buffer.from(base64, 'base64').toString('utf8');
+}
+
+/**
+ * Parse a JWT header from the raw token string without verifying.
+ */
+export function parseJwtHeader(token: string): JwtHeader | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const headerJson = base64urlDecode(parts[0]);
+    return JSON.parse(headerJson) as JwtHeader;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Convert a stored public key JWK to a jose import key format.
+ *
+ * Supports ES256 (EC P-256) as the primary curve. The function validates that
+ * all required JWK fields are present before proceeding.
+ */
+export async function jwtPublicJwkToImportKey(jwk: JwtKeyRecord['publicKey']): Promise<CryptoKey> {
+  const { importJWK } = await import('jose');
+  const jwkObj: Record<string, unknown> = { ...jwk };
+
+  // Validate ES256 (EC P-256) JWK structure
+  if (jwkObj.kty !== 'EC') {
+    throw new Error(`Unsupported JWT key type: ${jwkObj.kty ?? 'unknown'}`);
+  }
+  if (!jwkObj.crv || jwkObj.crv !== 'P-256') {
+    throw new Error(`Unsupported curve: ${jwkObj.crv ?? 'unknown'} (expected P-256)`);
+  }
+  if (!jwkObj.x || !jwkObj.y) {
+    throw new Error('ES256 JWK must include x and y coordinates');
+  }
+
+  jwkObj.alg = jwkObj.alg ?? 'ES256';
+  const result = await importJWK(jwkObj);
+  if (!(result instanceof CryptoKey)) {
+    throw new Error('importJWK returned a symmetric key instead of an asymmetric CryptoKey');
+  }
+  return result;
+}

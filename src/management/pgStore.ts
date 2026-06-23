@@ -15,6 +15,12 @@ import {
   type ManagedApiKeyRecord,
   type UpdateManagedAccountInput,
   type UpdateManagedApiKeyInput,
+  type CreateManagedJwtKeyInput,
+  type CreatedManagedJwtKey,
+  type JwtKeyRecord,
+  type UpdateManagedJwtKeyInput,
+  createManagedJwtKeyRecord,
+  jwtKeySchema,
 } from './types.js';
 
 export type PgManagedIdentityStoreOptions = {
@@ -120,10 +126,11 @@ export class PgManagedIdentityStore implements ManagedIdentityStore {
         await conn.query('ROLLBACK');
         return null;
       }
+      const currentRecord = mapAccount(current.rows[0]);
       const updated = managedAccountSchema.parse({
-        ...mapAccount(current.rows[0]),
+        ...currentRecord,
         ...patch,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nextTimestamp(currentRecord.updatedAt),
       });
       await conn.query(
         `UPDATE accounts SET display_name = $2, status = $3, capabilities = $4, updated_at = $5 WHERE account_id = $1`,
@@ -139,7 +146,7 @@ export class PgManagedIdentityStore implements ManagedIdentityStore {
     }
   }
 
-  async deleteAccount(accountId: string): Promise<{ deleted: boolean; cascadedKeys: number }> {
+  async deleteAccount(accountId: string): Promise<{ deleted: boolean; cascadedKeys: number; cascadedJwtKeys?: number }> {
     await this.ensureReady();
     const conn = await this.pool.connect();
     try {
@@ -150,11 +157,13 @@ export class PgManagedIdentityStore implements ManagedIdentityStore {
         return { deleted: false, cascadedKeys: 0 };
       }
       const countResult = await conn.query<{ n: number }>(`SELECT count(*)::int AS n FROM api_keys WHERE account_id = $1`, [accountId]);
+      const jwtCountResult = await conn.query<{ n: number }>(`SELECT count(*)::int AS n FROM jwt_keys WHERE account_id = $1`, [accountId]);
       const cascadedKeys = countResult.rows[0]?.n ?? 0;
-      // FK ON DELETE CASCADE removes the keys.
+      const cascadedJwtKeys = jwtCountResult.rows[0]?.n ?? 0;
+      // FK ON DELETE CASCADE removes API keys and JWT keys.
       await conn.query(`DELETE FROM accounts WHERE account_id = $1`, [accountId]);
       await conn.query('COMMIT');
-      return { deleted: true, cascadedKeys };
+      return cascadedJwtKeys > 0 ? { deleted: true, cascadedKeys, cascadedJwtKeys } : { deleted: true, cascadedKeys };
     } catch (error) {
       await safeRollback(conn);
       throw error;
@@ -342,7 +351,7 @@ export class PgManagedIdentityStore implements ManagedIdentityStore {
    * LMDB backend). Preserves existing accountId/keyId/secretHash so migrated
    * keys keep working without re-issuing secrets. One transaction.
    */
-  async importRaw(records: { accounts: ManagedAccount[]; keys: ManagedApiKeyRecord[] }): Promise<{ accounts: number; keys: number }> {
+  async importRaw(records: { accounts: ManagedAccount[]; keys: ManagedApiKeyRecord[]; jwtKeys?: JwtKeyRecord[] }): Promise<{ accounts: number; keys: number }> {
     await this.ensureReady();
     const conn = await this.pool.connect();
     try {
@@ -390,6 +399,34 @@ export class PgManagedIdentityStore implements ManagedIdentityStore {
           ],
         );
       }
+      for (const jwtKey of records.jwtKeys ?? []) {
+        await conn.query(
+          `INSERT INTO jwt_keys
+             (key_id, account_id, name, public_key, status, scopes, capability_overrides, created_at, updated_at, last_used_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           ON CONFLICT (key_id) DO UPDATE SET
+             account_id = EXCLUDED.account_id,
+             name = EXCLUDED.name,
+             public_key = EXCLUDED.public_key,
+             status = EXCLUDED.status,
+             scopes = EXCLUDED.scopes,
+             capability_overrides = EXCLUDED.capability_overrides,
+             updated_at = EXCLUDED.updated_at,
+             last_used_at = EXCLUDED.last_used_at`,
+          [
+            jwtKey.keyId,
+            jwtKey.accountId,
+            jwtKey.name,
+            JSON.stringify(jwtKey.publicKey),
+            jwtKey.status,
+            JSON.stringify(jwtKey.scopes),
+            JSON.stringify(jwtKey.capabilityOverrides),
+            jwtKey.createdAt,
+            jwtKey.updatedAt,
+            jwtKey.lastUsedAt,
+          ],
+        );
+      }
       await conn.query('COMMIT');
       return { accounts: records.accounts.length, keys: records.keys.length };
     } catch (error) {
@@ -398,6 +435,139 @@ export class PgManagedIdentityStore implements ManagedIdentityStore {
     } finally {
       conn.release();
     }
+  }
+
+  // ─── JWT key methods ───────────────────────────────────────────────────────
+
+  async createJwtKey(input: CreateManagedJwtKeyInput): Promise<CreatedManagedJwtKey> {
+    await this.ensureReady();
+    const conn = await this.pool.connect();
+    try {
+      await conn.query('BEGIN');
+      const account = await conn.query(`SELECT account_id FROM accounts WHERE account_id = $1`, [input.accountId]);
+      if (account.rows.length === 0) {
+        await conn.query('ROLLBACK');
+        throw new Error(`Unknown account: ${input.accountId}`);
+      }
+
+      const now = new Date().toISOString();
+      const record = createManagedJwtKeyRecord(input, now);
+
+      await conn.query(
+        `INSERT INTO jwt_keys (key_id, account_id, name, public_key, status, scopes, capability_overrides, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          record.keyId,
+          record.accountId,
+          record.name,
+          JSON.stringify(record.publicKey),
+          record.status,
+          JSON.stringify(record.scopes),
+          JSON.stringify(record.capabilityOverrides),
+          record.createdAt,
+          record.updatedAt,
+        ],
+      );
+
+      await conn.query('COMMIT');
+      return { record };
+    } catch (error) {
+      await safeRollback(conn);
+      throw error;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async getJwtKey(keyId: string): Promise<JwtKeyRecord | null> {
+    await this.ensureReady();
+    const result = await this.pool.query<JwtKeyRow>(
+      `SELECT key_id, account_id, name, public_key, status, scopes, capability_overrides, created_at, updated_at, last_used_at
+       FROM jwt_keys WHERE key_id = $1`,
+      [keyId],
+    );
+    if (result.rows.length === 0) return null;
+    return mapJwtKey(result.rows[0]);
+  }
+
+  async listJwtKeys(accountId: string): Promise<JwtKeyRecord[]> {
+    await this.ensureReady();
+    const result = await this.pool.query<JwtKeyRow>(
+      `SELECT key_id, account_id, name, public_key, status, scopes, capability_overrides, created_at, updated_at, last_used_at
+       FROM jwt_keys WHERE account_id = $1`,
+      [accountId],
+    );
+    return result.rows.map(mapJwtKey);
+  }
+
+  async updateJwtKey(keyId: string, patch: UpdateManagedJwtKeyInput): Promise<JwtKeyRecord | null> {
+    await this.ensureReady();
+    const conn = await this.pool.connect();
+    try {
+      await conn.query('BEGIN');
+      const current = await conn.query<JwtKeyRow>(`SELECT * FROM jwt_keys WHERE key_id = $1 FOR UPDATE`, [keyId]);
+      if (current.rows.length === 0) {
+        await conn.query('ROLLBACK');
+        return null;
+      }
+
+      const currentRecord = mapJwtKey(current.rows[0]);
+      const now = new Date().toISOString();
+      const updated = jwtKeySchema.parse({
+        ...currentRecord,
+        ...patch,
+        publicKey: patch.publicKey ?? currentRecord.publicKey,
+        updatedAt: now,
+      });
+
+      await conn.query(
+        `UPDATE jwt_keys SET name = $2, public_key = $3, status = $4, scopes = $5, capability_overrides = $6, updated_at = $7, last_used_at = $8
+         WHERE key_id = $1`,
+        [
+          keyId,
+          updated.name,
+          JSON.stringify(updated.publicKey),
+          updated.status,
+          JSON.stringify(updated.scopes),
+          JSON.stringify(updated.capabilityOverrides),
+          now,
+          updated.lastUsedAt,
+        ],
+      );
+
+      await conn.query('COMMIT');
+      return updated;
+    } catch (error) {
+      await safeRollback(conn);
+      throw error;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async deleteJwtKey(keyId: string): Promise<boolean> {
+    await this.ensureReady();
+    const conn = await this.pool.connect();
+    try {
+      await conn.query('BEGIN');
+      const current = await conn.query(`SELECT key_id FROM jwt_keys WHERE key_id = $1 FOR UPDATE`, [keyId]);
+      if (current.rows.length === 0) {
+        await conn.query('ROLLBACK');
+        return false;
+      }
+      await conn.query(`DELETE FROM jwt_keys WHERE key_id = $1`, [keyId]);
+      await conn.query('COMMIT');
+      return true;
+    } catch (error) {
+      await safeRollback(conn);
+      throw error;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async getJwtKeyByKeyId(keyId: string): Promise<JwtKeyRecord | null> {
+    return this.getJwtKey(keyId);
   }
 }
 
@@ -451,6 +621,41 @@ function mapKey(row: KeyRow): ManagedApiKeyRecord {
     updatedAt: row.updated_at,
     lastUsedAt: row.last_used_at ?? null,
   });
+}
+
+type JwtKeyRow = {
+  key_id: string;
+  account_id: string;
+  name: string;
+  public_key: Record<string, unknown>;
+  status: string;
+  scopes: unknown[];
+  capability_overrides: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  last_used_at: string | null;
+};
+
+function mapJwtKey(row: JwtKeyRow): JwtKeyRecord {
+  return jwtKeySchema.parse({
+    keyId: row.key_id,
+    accountId: row.account_id,
+    name: row.name,
+    publicKey: row.public_key,
+    status: row.status,
+    scopes: row.scopes ?? [],
+    capabilityOverrides: row.capability_overrides ?? {},
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastUsedAt: row.last_used_at ?? null,
+  });
+}
+
+function nextTimestamp(previous: string): string {
+  const now = Date.now();
+  const previousTime = Date.parse(previous);
+  const next = Number.isFinite(previousTime) ? Math.max(now, previousTime + 1) : now;
+  return new Date(next).toISOString();
 }
 
 async function safeRollback(conn: { query: (text: string, params?: unknown[]) => Promise<unknown> }): Promise<void> {

@@ -17,6 +17,12 @@ import {
   type ManagedStoreFile,
   type UpdateManagedAccountInput,
   type UpdateManagedApiKeyInput,
+  type CreateManagedJwtKeyInput,
+  type CreatedManagedJwtKey,
+  type JwtKeyRecord,
+  type UpdateManagedJwtKeyInput,
+  createManagedJwtKeyRecord,
+  jwtKeySchema,
 } from './types.js';
 
 const DEFAULT_MANAGED_STATE_FILENAME = 'managed-api-keys.json';
@@ -66,7 +72,7 @@ export class FileManagedIdentityStore implements ManagedIdentityStore {
     const updated = managedAccountSchema.parse({
       ...current,
       ...patch,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nextTimestamp(current.updatedAt),
     });
 
     store.accounts[index] = updated;
@@ -74,15 +80,17 @@ export class FileManagedIdentityStore implements ManagedIdentityStore {
     return updated;
   }
 
-  async deleteAccount(accountId: string): Promise<{ deleted: boolean; cascadedKeys: number }> {
+  async deleteAccount(accountId: string): Promise<{ deleted: boolean; cascadedKeys: number; cascadedJwtKeys?: number }> {
     const store = this.readStore();
     const nextAccounts = store.accounts.filter((account) => account.accountId !== accountId);
     if (nextAccounts.length === store.accounts.length) return { deleted: false, cascadedKeys: 0 };
 
     const nextKeys = store.keys.filter((key) => key.accountId !== accountId);
+    const nextJwtKeys = store.jwtKeys.filter((key) => key.accountId !== accountId);
     const cascadedKeys = store.keys.length - nextKeys.length;
-    this.writeStore({ ...store, accounts: nextAccounts, keys: nextKeys });
-    return { deleted: true, cascadedKeys };
+    const cascadedJwtKeys = store.jwtKeys.length - nextJwtKeys.length;
+    this.writeStore({ ...store, accounts: nextAccounts, keys: nextKeys, jwtKeys: nextJwtKeys });
+    return cascadedJwtKeys > 0 ? { deleted: true, cascadedKeys, cascadedJwtKeys } : { deleted: true, cascadedKeys };
   }
 
   async createKey(input: CreateManagedApiKeyInput): Promise<CreatedManagedApiKey> {
@@ -177,14 +185,14 @@ export class FileManagedIdentityStore implements ManagedIdentityStore {
   }
 
   private readStore(): ManagedStoreFile {
-    if (!existsSync(this.filePath)) return { version: 1, accounts: [], keys: [] };
+    if (!existsSync(this.filePath)) return { version: 2, accounts: [], keys: [], jwtKeys: [] };
 
     try {
       const raw = readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as unknown;
       return managedStoreSchema.parse(parsed);
     } catch {
-      return { version: 1, accounts: [], keys: [] };
+      return { version: 2, accounts: [], keys: [], jwtKeys: [] };
     }
   }
 
@@ -194,6 +202,60 @@ export class FileManagedIdentityStore implements ManagedIdentityStore {
     writeFileSync(tempPath, JSON.stringify(store, null, 2));
     renameSync(tempPath, this.filePath);
   }
+
+  // ─── JWT key methods ───────────────────────────────────────────────────────
+
+  async createJwtKey(input: CreateManagedJwtKeyInput): Promise<CreatedManagedJwtKey> {
+    const store = this.readStore();
+    const account = store.accounts.find((entry) => entry.accountId === input.accountId);
+    if (!account) throw new Error(`Unknown account: ${input.accountId}`);
+
+    const now = new Date().toISOString();
+    const record = createManagedJwtKeyRecord(input, now);
+
+    store.jwtKeys.push(record);
+    this.writeStore(store);
+    return { record };
+  }
+
+  async getJwtKey(keyId: string): Promise<JwtKeyRecord | null> {
+    return this.readStore().jwtKeys.find((key) => key.keyId === keyId) ?? null;
+  }
+
+  async listJwtKeys(accountId: string): Promise<JwtKeyRecord[]> {
+    return this.readStore().jwtKeys.filter((key) => key.accountId === accountId);
+  }
+
+  async updateJwtKey(keyId: string, patch: UpdateManagedJwtKeyInput): Promise<JwtKeyRecord | null> {
+    const store = this.readStore();
+    const index = store.jwtKeys.findIndex((key) => key.keyId === keyId);
+    if (index === -1) return null;
+
+    const current = store.jwtKeys[index];
+    const updated = jwtKeySchema.parse({
+      ...current,
+      ...patch,
+      publicKey: patch.publicKey ?? current.publicKey,
+      updatedAt: new Date().toISOString(),
+    });
+
+    store.jwtKeys[index] = updated;
+    this.writeStore(store);
+    return updated;
+  }
+
+  async deleteJwtKey(keyId: string): Promise<boolean> {
+    const store = this.readStore();
+    const nextKeys = store.jwtKeys.filter((key) => key.keyId !== keyId);
+    if (nextKeys.length === store.jwtKeys.length) return false;
+    this.writeStore({ ...store, jwtKeys: nextKeys });
+    return true;
+  }
+
+  async getJwtKeyByKeyId(keyId: string): Promise<JwtKeyRecord | null> {
+    return this.getJwtKey(keyId);
+  }
+
 }
 
 function resolveManagedStorePath(explicitFilePath: string | undefined, env: Record<string, string | undefined>): string {
@@ -202,4 +264,11 @@ function resolveManagedStorePath(explicitFilePath: string | undefined, env: Reco
   if (env.MANAGED_API_KEYS_DIR?.trim()) return resolve(env.MANAGED_API_KEYS_DIR, DEFAULT_MANAGED_STATE_FILENAME);
   if (env.SANDBOX_STATE_DIR?.trim()) return resolve(env.SANDBOX_STATE_DIR, DEFAULT_MANAGED_STATE_FILENAME);
   return resolve(process.cwd(), DEFAULT_MANAGED_STATE_FILENAME);
+}
+
+function nextTimestamp(previous: string): string {
+  const now = Date.now();
+  const previousTime = Date.parse(previous);
+  const next = Number.isFinite(previousTime) ? Math.max(now, previousTime + 1) : now;
+  return new Date(next).toISOString();
 }

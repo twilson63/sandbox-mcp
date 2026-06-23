@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import type { ManagedIdentityStore } from '../management/storage.js';
-import { capabilitySchema, type UpdateManagedAccountInput } from '../management/types.js';
+import { capabilitySchema, jwtPublicKeySchema, type JwtKeyRecord, type ManagedAccount, type UpdateManagedAccountInput } from '../management/types.js';
 import { authenticateManagementKey } from './auth.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
 import { BadRequestError } from './validation.js';
@@ -11,7 +11,7 @@ export type AuditEvent = {
   requestId: string;
   actorType: 'management';
   action: string;
-  targetType: 'account' | 'api_key';
+  targetType: 'account' | 'api_key' | 'jwt_key';
   targetId: string;
   timestamp: string;
 };
@@ -27,7 +27,7 @@ export type ManagementApiOptions = {
 export function createManagementApiHandler(options: ManagementApiOptions) {
   return async function handleManagementRequest(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
-    if (!url.pathname.startsWith('/management/')) return false;
+    if (!url.pathname.startsWith('/management/') && !url.pathname.startsWith('/admin/')) return false;
 
     const started = Date.now();
     const auth = authenticateManagementKey(request.headers.authorization, options.managementKey);
@@ -70,6 +70,58 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
       const method = request.method ?? 'GET';
       const path = url.pathname;
 
+      if (method === 'POST' && path === '/admin/clients') {
+        const account = await options.store.createAccount({
+          slug: requireString(body, 'slug'),
+          displayName: requireString(body, 'displayName'),
+          capabilities: parseCapabilities((body as any)?.capabilities),
+          status: optionalEnum((body as any)?.status, ['active', 'disabled']),
+        });
+
+        try {
+          const created = await options.store.createJwtKey({
+            accountId: account.accountId,
+            name: optionalString((body as any)?.name) ?? 'default',
+            publicKey: parsePublicKey((body as any)?.publicKey),
+            scopes: optionalStringArray((body as any)?.scopes),
+            capabilityOverrides: parseCapabilities((body as any)?.capabilityOverrides),
+          });
+          audit(options, { requestId, actorType: 'management', action: 'admin.client.create', targetType: 'account', targetId: account.accountId, timestamp: new Date().toISOString() });
+          audit(options, { requestId, actorType: 'management', action: 'jwt_key.create', targetType: 'jwt_key', targetId: created.record.keyId, timestamp: new Date().toISOString() });
+          return finish(201, formatAdminClient(account, [created.record]), { mutation: true });
+        } catch (error) {
+          await options.store.deleteAccount(account.accountId);
+          throw error;
+        }
+      }
+
+      if (method === 'GET' && path === '/admin/clients') {
+        const clients = await Promise.all((await options.store.listAccounts()).map(async (account) => formatAdminClient(account, await options.store!.listJwtKeys(account.accountId))));
+        return finish(200, { clients });
+      }
+
+      const adminClientMatch = path.match(/^\/admin\/clients\/([^/]+)$/);
+      if (adminClientMatch) {
+        const accountId = decodeURIComponent(adminClientMatch[1]);
+        const account = await options.store.getAccount(accountId);
+        if (!account) {
+          sendJson(response, 404, { error: 'Client not found' });
+          return true;
+        }
+
+        if (method === 'GET') {
+          return finish(200, formatAdminClient(account, await options.store.listJwtKeys(accountId)));
+        }
+
+        if (method === 'DELETE') {
+          const jwtKeyCount = (await options.store.listJwtKeys(accountId)).length;
+          const keyCount = (await options.store.listKeys(accountId)).length;
+          const result = await options.store.deleteAccount(accountId);
+          audit(options, { requestId, actorType: 'management', action: 'admin.client.delete', targetType: 'account', targetId: accountId, timestamp: new Date().toISOString() });
+          return finish(200, { ok: result.deleted, accountId, deletedKeys: keyCount, deletedJwtKeys: result.cascadedJwtKeys ?? jwtKeyCount }, { mutation: true });
+        }
+      }
+
       if (method === 'POST' && path === '/management/accounts') {
         const account = await options.store.createAccount({
           slug: requireString(body, 'slug'),
@@ -106,15 +158,20 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
         const cascade = url.searchParams.get('cascade') === 'true';
         if (!cascade) {
           const keys = await options.store.listKeys(accountId);
-          if (keys.length > 0) {
-            const message = `Account has ${keys.length} key(s); pass ?cascade=true to delete them along with the account, or delete keys first`;
+          const jwtKeys = await options.store.listJwtKeys(accountId);
+          if (keys.length > 0 || jwtKeys.length > 0) {
+            const message = jwtKeys.length > 0
+              ? `Account has ${keys.length} API key(s) and ${jwtKeys.length} JWT key(s); pass ?cascade=true to delete them along with the account, or delete keys first`
+              : `Account has ${keys.length} key(s); pass ?cascade=true to delete them along with the account, or delete keys first`;
             return finish(409, { error: message }, { error: message });
           }
         }
 
         const result = await options.store.deleteAccount(accountId);
         audit(options, { requestId, actorType: 'management', action: 'account.delete', targetType: 'account', targetId: accountId, timestamp: new Date().toISOString() });
-        return finish(200, { ok: true, accountId, deletedKeys: result.cascadedKeys }, { mutation: true });
+        return finish(200, result.cascadedJwtKeys
+          ? { ok: true, accountId, deletedKeys: result.cascadedKeys, deletedJwtKeys: result.cascadedJwtKeys }
+          : { ok: true, accountId, deletedKeys: result.cascadedKeys }, { mutation: true });
       }
 
       if (method === 'PATCH' && accountMatch) {
@@ -153,6 +210,58 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
         if (method === 'GET') {
           return finish(200, { keys: await options.store.listKeys(accountId) });
         }
+      }
+
+      const accountJwtKeysMatch = path.match(/^\/management\/accounts\/([^/]+)\/jwt-keys$/);
+      if (accountJwtKeysMatch) {
+        const accountId = decodeURIComponent(accountJwtKeysMatch[1]);
+        const account = await options.store.getAccount(accountId);
+        if (!account) {
+          sendJson(response, 404, { error: 'Account not found' });
+          return true;
+        }
+
+        if (method === 'POST') {
+          const created = await options.store.createJwtKey({
+            accountId,
+            name: optionalString((body as any)?.name) ?? 'default',
+            publicKey: parsePublicKey((body as any)?.publicKey),
+            scopes: optionalStringArray((body as any)?.scopes),
+            capabilityOverrides: parseCapabilities((body as any)?.capabilityOverrides),
+            status: optionalEnum((body as any)?.status, ['active', 'disabled', 'revoked']),
+          });
+          audit(options, { requestId, actorType: 'management', action: 'jwt_key.create', targetType: 'jwt_key', targetId: created.record.keyId, timestamp: new Date().toISOString() });
+          return finish(201, created.record, { mutation: true });
+        }
+
+        if (method === 'GET') {
+          return finish(200, { jwtKeys: await options.store.listJwtKeys(accountId) });
+        }
+      }
+
+      const jwtKeyActionMatch = path.match(/^\/management\/jwt-keys\/([^/]+)\/(disable|enable)$/);
+      if (method === 'POST' && jwtKeyActionMatch) {
+        const keyId = decodeURIComponent(jwtKeyActionMatch[1]);
+        const action = jwtKeyActionMatch[2];
+        const updated = await options.store.updateJwtKey(keyId, { status: action === 'disable' ? 'disabled' : 'active' });
+        if (!updated) {
+          sendJson(response, 404, { error: 'JWT key not found' });
+          return true;
+        }
+        audit(options, { requestId, actorType: 'management', action: `jwt_key.${action}`, targetType: 'jwt_key', targetId: keyId, timestamp: new Date().toISOString() });
+        return finish(200, updated, { mutation: true });
+      }
+
+      const jwtKeyDeleteMatch = path.match(/^\/management\/jwt-keys\/([^/]+)$/);
+      if (method === 'DELETE' && jwtKeyDeleteMatch) {
+        const keyId = decodeURIComponent(jwtKeyDeleteMatch[1]);
+        const deleted = await options.store.deleteJwtKey(keyId);
+        if (!deleted) {
+          sendJson(response, 404, { error: 'JWT key not found' });
+          return true;
+        }
+        audit(options, { requestId, actorType: 'management', action: 'jwt_key.delete', targetType: 'jwt_key', targetId: keyId, timestamp: new Date().toISOString() });
+        return finish(200, { ok: true, keyId }, { mutation: true });
       }
 
       const keyActionMatch = path.match(/^\/management\/keys\/([^/]+)\/(disable|enable|rotate)$/);
@@ -229,6 +338,14 @@ function optionalStringArray(value: unknown): string[] | undefined {
   return value;
 }
 
+function optionalString(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new BadRequestError('Request body field name must be a non-empty string');
+  }
+  return value;
+}
+
 function optionalEnum<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
   if (value == null) return undefined;
   if (typeof value !== 'string' || !allowed.includes(value as T)) {
@@ -244,6 +361,33 @@ function parseCapabilities(value: unknown) {
   } catch {
     throw new BadRequestError('Request body field capabilities must be a valid capability object');
   }
+}
+
+function parsePublicKey(value: unknown) {
+  try {
+    const publicKey = jwtPublicKeySchema.parse(value);
+    if (publicKey.kty !== 'EC' || publicKey.crv !== 'P-256' || !publicKey.x || !publicKey.y) {
+      throw new Error('invalid ES256 JWK');
+    }
+    return publicKey;
+  } catch {
+    throw new BadRequestError('Request body field publicKey must be a valid ES256 public JWK');
+  }
+}
+
+function formatAdminClient(account: ManagedAccount, jwtKeys: JwtKeyRecord[]) {
+  return {
+    account,
+    jwtKeys,
+    signing: jwtKeys.map((jwtKey) => ({
+      tenant: account.slug,
+      accountId: account.accountId,
+      keyId: jwtKey.keyId,
+      alg: jwtKey.publicKey.alg ?? 'ES256',
+      header: { alg: jwtKey.publicKey.alg ?? 'ES256', typ: 'JWT', kid: jwtKey.keyId },
+      claims: { iss: account.slug, sub: account.accountId, scopes: jwtKey.scopes },
+    })),
+  };
 }
 
 function parseAccountPatch(body: unknown): UpdateManagedAccountInput {
@@ -289,6 +433,13 @@ function readHeader(request: IncomingMessage, name: string): string | undefined 
 
 function audit(options: ManagementApiOptions, event: AuditEvent) {
   options.onAuditEvent?.(event);
+}
+
+function requireObject(body: unknown, key: string): Record<string, unknown> {
+  if (!body || typeof body !== 'object' || typeof (body as any)[key] !== 'object' || (body as any)[key] === null) {
+    throw new BadRequestError(`Request body must include a non-null object ${key}`);
+  }
+  return (body as any)[key] as Record<string, unknown>;
 }
 
 function sendJson(response: ServerResponse, statusCode: number, payload: unknown) {

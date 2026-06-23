@@ -17,6 +17,12 @@ import {
   type ManagedApiKeyRecord,
   type UpdateManagedAccountInput,
   type UpdateManagedApiKeyInput,
+  type UpdateManagedJwtKeyInput,
+  type CreateManagedJwtKeyInput,
+  type CreatedManagedJwtKey,
+  type JwtKeyRecord,
+  createManagedJwtKeyRecord,
+  jwtKeySchema,
 } from './types.js';
 
 const DB_NAME = 'managed-identity';
@@ -26,6 +32,9 @@ const SLUG_PREFIX = 'slug:';
 const KEY_PREFIX = 'key:';
 const KEY_PREFIX_INDEX = 'kp:'; // kp:<keyPrefix>:<keyId> -> keyId
 const KEY_ACCT_INDEX = 'ka:';   // ka:<accountId>:<keyId> -> keyId
+const JWT_KEY_PREFIX = 'jk:';           // jk:<keyId> -> JSON(jwtKeyRecord)
+const JWT_ACCT_INDEX = 'ja:';           // ja:<accountId>:<keyId> -> keyId
+const JWT_ACCT_LIST = 'ajc:';           // ajc:<accountId> -> JSON([keyId, ...])
 
 export type LmdbManagedIdentityStoreOptions = LmdbEnvOptions & {
   db?: Database;
@@ -106,14 +115,14 @@ export class LmdbManagedIdentityStore implements ManagedIdentityStore {
       const updated = managedAccountSchema.parse({
         ...current,
         ...patch,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nextTimestamp(current.updatedAt),
       });
       this.db.putSync(acctKey(accountId), JSON.stringify(updated));
       return updated;
     });
   }
 
-  async deleteAccount(accountId: string): Promise<{ deleted: boolean; cascadedKeys: number }> {
+  async deleteAccount(accountId: string): Promise<{ deleted: boolean; cascadedKeys: number; cascadedJwtKeys?: number }> {
     return this.db.transactionSync(() => {
       const account = readAccount(this.db, accountId);
       if (!account) return { deleted: false, cascadedKeys: 0 } as const;
@@ -124,6 +133,11 @@ export class LmdbManagedIdentityStore implements ManagedIdentityStore {
         if (!isStringKey(entry.key, `${KEY_ACCT_INDEX}${accountId}:`)) break;
         if (typeof entry.value === 'string') keyIds.push(entry.value);
       }
+      const jwtKeyIds: string[] = [];
+      for (const entry of this.db.getRange({ start: `${JWT_ACCT_INDEX}${accountId}:` })) {
+        if (!isStringKey(entry.key, `${JWT_ACCT_INDEX}${accountId}:`)) break;
+        if (typeof entry.value === 'string') jwtKeyIds.push(entry.value);
+      }
 
       for (const keyId of keyIds) {
         const key = readKey(this.db, keyId);
@@ -133,9 +147,16 @@ export class LmdbManagedIdentityStore implements ManagedIdentityStore {
         this.db.removeSync(`${KEY_PREFIX}${keyId}`);
         this.db.removeSync(`${KEY_ACCT_INDEX}${accountId}:${keyId}`);
       }
+      for (const keyId of jwtKeyIds) {
+        this.db.removeSync(jwtKeyKey(keyId));
+        this.db.removeSync(`${JWT_ACCT_INDEX}${accountId}:${keyId}`);
+      }
+      this.db.removeSync(`${JWT_ACCT_LIST}${accountId}`);
       this.db.removeSync(acctKey(accountId));
       this.db.removeSync(slugKey(account.slug));
-      return { deleted: true, cascadedKeys: keyIds.length } as const;
+      return jwtKeyIds.length > 0
+        ? { deleted: true, cascadedKeys: keyIds.length, cascadedJwtKeys: jwtKeyIds.length } as const
+        : { deleted: true, cascadedKeys: keyIds.length } as const;
     });
   }
 
@@ -248,8 +269,9 @@ export class LmdbManagedIdentityStore implements ManagedIdentityStore {
    * keep working without re-issuing secrets. Writes all records + indexes in
    * one transaction. Intended for one-time import when the LMDB store is empty.
    */
-  async importRaw(records: { accounts: ManagedAccount[]; keys: ManagedApiKeyRecord[] }): Promise<{ accounts: number; keys: number }> {
+  async importRaw(records: { accounts: ManagedAccount[]; keys: ManagedApiKeyRecord[]; jwtKeys?: JwtKeyRecord[] }): Promise<{ accounts: number; keys: number }> {
     this.db.transactionSync(() => {
+      const jwtKeyIdsByAccount = new Map<string, string[]>();
       for (const account of records.accounts) {
         this.db.putSync(acctKey(account.accountId), JSON.stringify(account));
         this.db.putSync(slugKey(account.slug), account.accountId);
@@ -258,6 +280,21 @@ export class LmdbManagedIdentityStore implements ManagedIdentityStore {
         this.db.putSync(keyKey(key.keyId), JSON.stringify(key));
         this.db.putSync(`${KEY_PREFIX_INDEX}${key.keyPrefix}:${key.keyId}`, key.keyId);
         this.db.putSync(`${KEY_ACCT_INDEX}${key.accountId}:${key.keyId}`, key.keyId);
+      }
+      for (const jwtKey of records.jwtKeys ?? []) {
+        this.db.putSync(jwtKeyKey(jwtKey.keyId), JSON.stringify(jwtKey));
+        this.db.putSync(`${JWT_ACCT_INDEX}${jwtKey.accountId}:${jwtKey.keyId}`, jwtKey.keyId);
+        const accountKeyIds = jwtKeyIdsByAccount.get(jwtKey.accountId) ?? [];
+        if (!accountKeyIds.includes(jwtKey.keyId)) accountKeyIds.push(jwtKey.keyId);
+        jwtKeyIdsByAccount.set(jwtKey.accountId, accountKeyIds);
+      }
+      for (const [accountId, importedKeyIds] of jwtKeyIdsByAccount.entries()) {
+        const listRaw = this.db.get(`${JWT_ACCT_LIST}${accountId}`);
+        const keyIds: string[] = typeof listRaw === 'string' ? JSON.parse(listRaw) : [];
+        for (const keyId of importedKeyIds) {
+          if (!keyIds.includes(keyId)) keyIds.push(keyId);
+        }
+        this.db.putSync(`${JWT_ACCT_LIST}${accountId}`, JSON.stringify(keyIds));
       }
     });
     return { accounts: records.accounts.length, keys: records.keys.length };
@@ -273,6 +310,100 @@ export class LmdbManagedIdentityStore implements ManagedIdentityStore {
       return true;
     });
   }
+
+  // ─── JWT key methods ───────────────────────────────────────────────────────
+
+  async createJwtKey(input: CreateManagedJwtKeyInput): Promise<CreatedManagedJwtKey> {
+    const accountRaw = this.db.get(acctKey(input.accountId));
+    if (typeof accountRaw !== 'string') throw new Error(`Unknown account: ${input.accountId}`);
+
+    const now = new Date().toISOString();
+    const record = createManagedJwtKeyRecord(input, now);
+
+    this.db.transactionSync(() => {
+      this.db.putSync(jwtKeyKey(record.keyId), JSON.stringify(record));
+      this.db.putSync(`${JWT_ACCT_INDEX}${record.accountId}:${record.keyId}`, record.keyId);
+      const listRaw = this.db.get(`${JWT_ACCT_LIST}${record.accountId}`);
+      const keyIds: string[] = typeof listRaw === 'string' ? JSON.parse(listRaw) : [];
+      keyIds.push(record.keyId);
+      this.db.putSync(`${JWT_ACCT_LIST}${record.accountId}`, JSON.stringify(keyIds));
+    });
+
+    return { record };
+  }
+
+  async getJwtKey(keyId: string): Promise<JwtKeyRecord | null> {
+    const raw = this.db.get(jwtKeyKey(keyId));
+    if (typeof raw !== 'string') return null;
+    return jwtKeySchema.parse(JSON.parse(raw));
+  }
+
+  async listJwtKeys(accountId: string): Promise<JwtKeyRecord[]> {
+    const rawList = this.db.get(`${JWT_ACCT_LIST}${accountId}`);
+    if (typeof rawList !== 'string') return [];
+    const keyIds: string[] = JSON.parse(rawList);
+    const results: JwtKeyRecord[] = [];
+    for (const kid of keyIds) {
+      const jwtKey = await this.getJwtKey(kid);
+      if (jwtKey) results.push(jwtKey);
+    }
+    return results;
+  }
+
+  async updateJwtKey(keyId: string, patch: UpdateManagedJwtKeyInput): Promise<JwtKeyRecord | null> {
+    return this.db.transactionSync(() => {
+      const current = readJwtKey(this.db, keyId);
+      if (!current) return null;
+
+      const updated = jwtKeySchema.parse({
+        ...current,
+        ...patch,
+        publicKey: patch.publicKey ?? current.publicKey,
+        updatedAt: new Date().toISOString(),
+      });
+
+      this.db.putSync(jwtKeyKey(keyId), JSON.stringify(updated));
+
+      // Maintain the account list index
+      const listRaw = this.db.get(`${JWT_ACCT_LIST}${updated.accountId}`);
+      const keyIds: string[] = typeof listRaw === 'string' ? JSON.parse(listRaw) : [];
+      if (!keyIds.includes(keyId)) keyIds.push(keyId);
+      this.db.putSync(`${JWT_ACCT_LIST}${updated.accountId}`, JSON.stringify(keyIds));
+
+      return updated;
+    });
+  }
+
+  async deleteJwtKey(keyId: string): Promise<boolean> {
+    return this.db.transactionSync(() => {
+      const current = readJwtKey(this.db, keyId);
+      if (!current) return false;
+      this.db.removeSync(jwtKeyKey(keyId));
+      this.db.removeSync(`${JWT_ACCT_INDEX}${current.accountId}:${keyId}`);
+      const listRaw = this.db.get(`${JWT_ACCT_LIST}${current.accountId}`);
+      if (typeof listRaw === 'string') {
+        const keyIds: string[] = JSON.parse(listRaw).filter((id: string) => id !== keyId);
+        this.db.putSync(`${JWT_ACCT_LIST}${current.accountId}`, JSON.stringify(keyIds));
+      }
+      return true;
+    });
+  }
+
+  async getJwtKeyByKeyId(keyId: string): Promise<JwtKeyRecord | null> {
+    return this.getJwtKey(keyId);
+  }
+
+}
+
+
+function jwtKeyKey(keyId: string): string {
+  return `${JWT_KEY_PREFIX}${keyId}`;
+}
+
+function readJwtKey(db: Database, keyId: string): JwtKeyRecord | null {
+  const raw = db.get(jwtKeyKey(keyId));
+  if (typeof raw !== 'string') return null;
+  return jwtKeySchema.parse(JSON.parse(raw));
 }
 
 function readAccount(db: Database, accountId: string): ManagedAccount | null {
@@ -301,4 +432,11 @@ function keyKey(keyId: string): string {
 
 function isStringKey(key: unknown, prefix: string): boolean {
   return typeof key === 'string' && key.startsWith(prefix);
+}
+
+function nextTimestamp(previous: string): string {
+  const now = Date.now();
+  const previousTime = Date.parse(previous);
+  const next = Number.isFinite(previousTime) ? Math.max(now, previousTime + 1) : now;
+  return new Date(next).toISOString();
 }

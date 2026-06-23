@@ -21,6 +21,7 @@ const env = process.env;
 const sandbox = getSandboxProvider();
 const operations = createSandboxOperations(sandbox);
 const apiKeys = loadApiKeys();
+const adminToken = env.ADMIN_TOKEN;
 const managementKey = env.SANDBOX_MANAGEMENT_KEY;
 const managedIdentityStore = createManagedIdentityStore(env);
 const telemetry = new InMemoryTelemetry();
@@ -52,6 +53,7 @@ async function maybeMigrateToLmdb() {
       importedSandboxes: result.importedSandboxes,
       importedAccounts: result.importedAccounts,
       importedKeys: result.importedKeys,
+      importedJwtKeys: result.importedJwtKeys,
     });
   }
 }
@@ -91,6 +93,7 @@ async function maybeMigrateToPostgres() {
       importedSandboxes: result.importedSandboxes,
       importedAccounts: result.importedAccounts,
       importedKeys: result.importedKeys,
+      importedJwtKeys: result.importedJwtKeys,
     });
   }
 }
@@ -132,6 +135,7 @@ async function main() {
   const server = createHttpServer({
     operations,
     apiKeys,
+    adminToken,
     managementKey,
     managedIdentityStore,
     onAuditEvent: (event) => {

@@ -12,7 +12,8 @@ import { getSharedPgPool } from '../pg/poolCache.js';
 import type { LockProvider } from './locking.js';
 import type { SandboxStateStore } from './stateStore.js';
 import { ForbiddenError } from '../server/authorization.js';
-import type { SandboxFileEncoding, SandboxFilePushEntry, SandboxProvider, SandboxPushedFile, SandboxPulledFile, SandboxStatus, SandboxTenantContext } from './types.js';
+import { parseSnapshotConfig, type SnapshotConfig } from './snapshotConfig.js';
+import type { SandboxFileEncoding, SandboxFilePushEntry, SandboxProvider, SandboxPushedFile, SandboxPulledFile, SandboxStartOptions, SandboxSnapshotList, SandboxStatus, SandboxTenantContext } from './types.js';
 
 type ExecuteResponse = {
   exitCode: number;
@@ -41,6 +42,10 @@ type DaytonaSandbox = {
   };
   getPreviewLink(port: number): Promise<{ url: string }>;
   getSignedPreviewUrl?(port: number, expiresInSeconds?: number): Promise<{ url: string; token: string }>;
+  /** Delete the sandbox on the Daytona side (teardown). */
+  delete(timeout?: number): Promise<void>;
+  /** Archive the sandbox on the Daytona side (lighter, recoverable). */
+  archive(): Promise<void>;
 };
 
 type DaytonaClient = {
@@ -100,12 +105,14 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   private readonly env: Record<string, string | undefined>;
   private readonly stateStore: SandboxStateStore;
   private readonly lockProvider: LockProvider;
+  private readonly snapshotConfig: SnapshotConfig;
 
   constructor(options: DaytonaSandboxProviderOptions = {}) {
     this.clientFactory = options.clientFactory;
     this.env = options.env ?? process.env;
     this.stateStore = options.stateStore ?? createDefaultStateStore(this.env);
     this.lockProvider = options.lockProvider ?? createDefaultLockProvider(this.env);
+    this.snapshotConfig = parseSnapshotConfig(this.env);
   }
 
   async getStatus(context: SandboxTenantContext): Promise<SandboxStatus> {
@@ -118,8 +125,15 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     };
   }
 
-  async start(context: SandboxTenantContext): Promise<SandboxStatus> {
-    return await this.lockProvider.withLock(this.contextKey(context), () => this.startLocked(context));
+  async start(context: SandboxTenantContext, options: SandboxStartOptions = {}): Promise<SandboxStatus> {
+    return await this.lockProvider.withLock(this.contextKey(context), () => this.startLocked(context, options));
+  }
+
+  async listSnapshots(_context: SandboxTenantContext): Promise<SandboxSnapshotList> {
+    return {
+      snapshots: this.snapshotConfig.allowedSnapshots.map((name) => ({ name })),
+      ...(this.snapshotConfig.defaultSnapshot ? { defaultSnapshot: this.snapshotConfig.defaultSnapshot } : {}),
+    };
   }
 
   async reset(context: SandboxTenantContext): Promise<SandboxStatus> {
@@ -127,6 +141,14 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       await this.clearSandboxState(context);
       return await this.getStatus(context);
     });
+  }
+
+  async destroy(context: SandboxTenantContext): Promise<SandboxStatus> {
+    return await this.lockProvider.withLock(this.contextKey(context), () => this.teardownLocked(context, 'delete'));
+  }
+
+  async archive(context: SandboxTenantContext): Promise<SandboxStatus> {
+    return await this.lockProvider.withLock(this.contextKey(context), () => this.teardownLocked(context, 'archive'));
   }
 
   async listFiles(context: SandboxTenantContext, path = '.'): Promise<string[]> {
@@ -258,10 +280,14 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     });
   }
 
-  private async startLocked(context: SandboxTenantContext): Promise<SandboxStatus> {
+  private async startLocked(context: SandboxTenantContext, options: SandboxStartOptions): Promise<SandboxStatus> {
     const key = this.contextKey(context);
+    const requestedSnapshot = options.snapshot?.trim();
     const sandboxId = await this.getSandboxId(context);
     if (sandboxId) {
+      if (requestedSnapshot) {
+        throw new ForbiddenError('Forbidden: snapshot can only be selected when creating a new sandbox; use a new sandbox name or destroy/archive the existing sandbox first');
+      }
       try {
         await this.ensureSandboxUsable(context);
         return await this.getStatus(context);
@@ -292,8 +318,9 @@ export class DaytonaSandboxProvider implements SandboxProvider {
 
     try {
       await this.enforceSandboxCreationLimits(context);
+      const selectedSnapshot = this.resolveSnapshotForCreate(requestedSnapshot);
       const client = await this.getClient();
-      const sandbox = await client.create({ language: 'typescript' });
+      const sandbox = await client.create(selectedSnapshot ? { snapshot: selectedSnapshot } : { language: 'typescript' });
       const createdSandboxId = sandbox.id ?? null;
       if (!createdSandboxId) {
         return {
@@ -340,6 +367,17 @@ export class DaytonaSandboxProvider implements SandboxProvider {
         error: error instanceof Error ? error.message : 'Unknown Daytona error',
       };
     }
+  }
+
+  private resolveSnapshotForCreate(requestedSnapshot: string | undefined): string | undefined {
+    if (requestedSnapshot) {
+      if (!this.snapshotConfig.allowedSnapshots.includes(requestedSnapshot)) {
+        throw new ForbiddenError(`Forbidden: snapshot ${requestedSnapshot} is not allowed`);
+      }
+      return requestedSnapshot;
+    }
+
+    return this.snapshotConfig.defaultSnapshot;
   }
 
   private async requireSandbox(context: SandboxTenantContext): Promise<DaytonaSandbox> {
@@ -435,6 +473,44 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     this.sandboxes.delete(key);
     this.ephemeralSandboxIds.delete(key);
     await this.stateStore.clear(context.tenantId, this.sandboxName(context));
+  }
+
+  /**
+   * Shared teardown for destroy (delete) and archive. Deletes/archives the
+   * remote Daytona workspace and clears local state. Idempotent: a missing
+   * mapping returns not_started; an already-gone workspace (not found /
+   * archived) is treated as success. Transient failures do NOT clear the
+   * mapping, so a retry can still reach the workspace.
+   */
+  private async teardownLocked(context: SandboxTenantContext, mode: 'delete' | 'archive'): Promise<SandboxStatus> {
+    const sandboxId = await this.getSandboxId(context);
+    if (!sandboxId) {
+      return await this.getStatus(context);
+    }
+
+    try {
+      const client = await this.getClient();
+      const sandbox = await client.get(sandboxId);
+      if (mode === 'archive') {
+        await sandbox.archive();
+      } else {
+        await sandbox.delete();
+      }
+    } catch (error) {
+      // Already gone (not found / archived) -> treat as success and clear mapping.
+      if (!this.isRecoverableSandboxError(error)) {
+        return {
+          workspaceId: sandboxId,
+          state: 'error',
+          previewUrl: null,
+          provider: 'daytona',
+          error: error instanceof Error ? error.message : 'Daytona teardown failed',
+        };
+      }
+    }
+
+    await this.clearSandboxState(context);
+    return await this.getStatus(context);
   }
 
   private contextKey(context: SandboxTenantContext): string {

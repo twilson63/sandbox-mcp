@@ -9,11 +9,13 @@ import { createMcpHttpHandler } from './httpMcp.js';
 import { createManagementApiHandler, type AuditEvent } from './managementApi.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
-import { BadRequestError, optionalEncoding, optionalPositiveInt, requireFilePushArray, requireString, requireStringArray } from './validation.js';
+import { BadRequestError, optionalEncoding, optionalPositiveInt, optionalString, requireFilePushArray, requireString, requireStringArray } from './validation.js';
 
 export type HttpServerOptions = {
   operations: SandboxOperations;
   apiKeys: ApiKeyRecord[];
+  /** Preferred control-plane bearer token. Falls back to managementKey for backwards compatibility. */
+  adminToken?: string;
   managementKey?: string;
   managedIdentityStore?: ManagedIdentityStore;
   onAuditEvent?: (event: AuditEvent) => void;
@@ -43,7 +45,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
   const isConfigured = apiKeys.length > 0 || !!options.managedIdentityStore;
   const mcpHandler = createMcpHttpHandler({ operations, apiKeys, managedIdentityStore: options.managedIdentityStore, telemetry, logger });
   const managementHandler = createManagementApiHandler({
-    managementKey: options.managementKey,
+    managementKey: options.adminToken?.trim() ? options.adminToken : options.managementKey,
     store: options.managedIdentityStore,
     onAuditEvent: options.onAuditEvent,
     telemetry,
@@ -54,8 +56,11 @@ export function createHttpServer(options: HttpServerOptions): Server {
     'GET /health': { handler: async () => ({ ok: true, configured: isConfigured, commit: process.env.BUILD_COMMIT ?? process.env.RENDER_GIT_COMMIT ?? 'unknown', auth: { apiKeysConfigured: apiKeys.length }, backend: await probeBackend(options.healthProbe) }) },
     'GET /metrics': { handler: async () => telemetry.getSnapshot() },
     'GET /sandbox/status': { scopes: ['read'], handler: async (_body, context) => await operations.status(context) },
-    'POST /sandbox/start': { scopes: ['write'], handler: async (_body, context) => await operations.start(context) },
+    'GET /sandbox/snapshots': { scopes: ['read'], handler: async (_body, context) => await operations.listSnapshots(context) },
+    'POST /sandbox/start': { scopes: ['write'], handler: async (body, context) => await operations.start({ snapshot: optionalString(body, 'snapshot') }, context) },
     'POST /sandbox/reset': { scopes: ['write'], handler: async (_body, context) => await operations.reset(context) },
+    'POST /sandbox/destroy': { scopes: ['write'], handler: async (_body, context) => await operations.destroy(context) },
+    'POST /sandbox/archive': { scopes: ['write'], handler: async (_body, context) => await operations.archive(context) },
     'POST /sandbox/list-files': { scopes: ['read'], handler: async (body, context) => await operations.listFiles(body ?? {}, context) },
     'POST /sandbox/read-file': { scopes: ['read'], handler: async (body, context) => await operations.readFile({ path: requireString(body, 'path') }, context) },
     'POST /sandbox/write-file': {
@@ -96,7 +101,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
         return;
       }
 
-      if (url.pathname.startsWith('/management/')) {
+      if (url.pathname.startsWith('/management/') || url.pathname.startsWith('/admin/')) {
         if (await managementHandler(request, response)) return;
       }
 

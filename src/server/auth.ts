@@ -70,17 +70,15 @@ export async function authenticateSandboxRequest(
   const parsed = parseBearerToken(authorizationHeader);
   if (!parsed.ok) return parsed;
 
+  // 1. Env-backed keys (fast path for local development)
   for (const apiKey of apiKeys) {
     if (safeEqual(parsed.token, apiKey.key)) {
       return { ok: true, apiKey };
     }
   }
 
+  // 2. Managed secret keys (prefix-indexed scrypt verify)
   if (managedIdentityStore) {
-    // Prefix-indexed auth: derive the key prefix from the presented secret and
-    // ask the store only for candidates whose stored keyPrefix matches, then
-    // timing-safe scrypt-verify each candidate. No all-keys scan, no
-    // synchronous scrypt on the request path.
     const prefix = apiKeyPrefix(parsed.token);
     const candidates = await managedIdentityStore.getKeyByPrefix(prefix);
     for (const candidate of candidates) {
@@ -100,6 +98,10 @@ export async function authenticateSandboxRequest(
         };
       }
     }
+
+    // 3. JWT keys (Scout Studio org JWT Bearer tokens)
+    const jwtResult = await authenticateJwtToken(authorizationHeader, managedIdentityStore);
+    if (jwtResult.ok) return jwtResult;
   }
 
   return { ok: false, status: 401, error: 'Invalid API key' };
@@ -111,7 +113,7 @@ export function authenticateManagementKey(
 ): ManagementAuthResult {
   const configuredKey = managementKey?.trim();
   if (!configuredKey) {
-    return { ok: false, status: 503, error: 'Management API not configured yet. Set SANDBOX_MANAGEMENT_KEY and redeploy.' };
+    return { ok: false, status: 503, error: 'Management API not configured yet. Set ADMIN_TOKEN or SANDBOX_MANAGEMENT_KEY and redeploy.' };
   }
 
   const parsed = parseBearerToken(authorizationHeader);
@@ -166,4 +168,130 @@ function safeEqual(left: string, right: string): boolean {
 
   if (leftBuffer.length !== rightBuffer.length) return false;
   return timingSafeEqual(leftBuffer, rightBuffer);
+}
+// ─── JWT authentication ─────────────────────────────────────────────────────
+
+import type { JwtPayload } from '../management/secrets.js';
+import {
+  looksLikeJwt,
+  parseJwtHeader,
+  jwtPublicJwkToImportKey,
+} from '../management/secrets.js';
+
+export type JwtClaims = {
+  issuer: string;
+  subject: string;
+  kid: string;
+  scopes: string[];
+  capabilities: CapabilitySet;
+};
+
+/**
+ * Verify a JWT Bearer token against a stored public key.
+ *
+ * Flow:
+ *   1. Parse JWT header → get `kid` and `alg`
+ *   2. Look up public key by kid in managed identity store
+ *   3. Verify signature using jose
+ *   4. Validate account status, key status, and expiration
+ *   5. Extract scopes + capabilities from JWT claims
+ *
+ * Returns { ok: true, apiKey } on success, { ok: false } on failure.
+ */
+export async function authenticateJwtToken(
+  authorizationHeader: string | undefined,
+  managedIdentityStore?: ManagedIdentityStore,
+): Promise<AuthResult> {
+  const parsed = parseBearerToken(authorizationHeader);
+  if (!parsed.ok) return parsed;
+
+  // Fast path: skip if token doesn't look like a JWT
+  if (!looksLikeJwt(parsed.token)) {
+    return { ok: false, status: 401, error: 'Invalid token format' };
+  }
+
+  if (!managedIdentityStore) {
+    return { ok: false, status: 401, error: 'JWT authentication not configured' };
+  }
+
+  // 1. Parse JWT header
+  const header = parseJwtHeader(parsed.token);
+  if (!header || !header.kid) {
+    return { ok: false, status: 401, error: 'Malformed JWT header' };
+  }
+
+  // 2. Look up public key by kid
+  const jwtKey = await managedIdentityStore.getJwtKeyByKeyId(header.kid);
+  if (!jwtKey) {
+    return { ok: false, status: 401, error: 'Unknown JWT key' };
+  }
+
+  // 3. Check key and account status
+  if (jwtKey.status !== 'active') {
+    return { ok: false, status: 401, error: 'JWT key is not active' };
+  }
+
+  const account = await managedIdentityStore.getAccount(jwtKey.accountId);
+  if (!account || account.status !== 'active') {
+    return { ok: false, status: 401, error: 'Account is not active' };
+  }
+
+  // 4. Verify signature using jose
+  let cryptoKey: CryptoKey;
+  try {
+    cryptoKey = await jwtPublicJwkToImportKey(jwtKey.publicKey);
+  } catch (err) {
+    return { ok: false, status: 401, error: `JWT key verification error: ${err instanceof Error ? err.message : 'unknown'}` };
+  }
+
+  let claims: JwtPayload;
+  try {
+    const { payload } = await import('jose').then((jose) =>
+      jose.jwtVerify(parsed.token, cryptoKey, {
+        algorithms: ['ES256'],
+      }),
+    );
+    claims = payload as unknown as JwtPayload;
+  } catch {
+    return { ok: false, status: 401, error: 'JWT signature verification failed' };
+  }
+
+  // 5. Validate expiration
+  if (typeof claims.exp !== 'number' || claims.exp < Math.floor(Date.now() / 1000)) {
+    return { ok: false, status: 401, error: 'JWT token has expired' };
+  }
+
+  // 6. Validate required claims and bind them to the stored account/key.
+  if (typeof claims.iss !== 'string' || !claims.iss.trim()) {
+    return { ok: false, status: 401, error: 'JWT missing required claim: iss' };
+  }
+  if (claims.iss !== account.slug) {
+    return { ok: false, status: 401, error: 'JWT issuer does not match account' };
+  }
+  if (typeof claims.sub !== 'string' || !claims.sub.trim()) {
+    return { ok: false, status: 401, error: 'JWT missing required claim: sub' };
+  }
+  if (claims.sub !== account.accountId || claims.sub !== jwtKey.accountId) {
+    return { ok: false, status: 401, error: 'JWT subject does not match account' };
+  }
+  if (!Array.isArray(claims.scopes) || claims.scopes.length === 0 || claims.scopes.some((scope) => typeof scope !== 'string' || !scope.trim())) {
+    return { ok: false, status: 401, error: 'JWT missing required claim: scopes' };
+  }
+  const requestedScopes = claims.scopes as string[];
+  const extraScopes = requestedScopes.filter((scope) => !jwtKey.scopes.includes(scope));
+  if (extraScopes.length > 0) {
+    return { ok: false, status: 401, error: `JWT scopes exceed registered key scopes: ${extraScopes.join(', ')}` };
+  }
+
+  // 7. Build AuthResult from stored account/key policy. JWT claims may narrow
+  // scopes, but may not select the tenant or expand capabilities.
+  return {
+    ok: true,
+    apiKey: {
+      name: account.slug,
+      key: parsed.token,
+      scopes: requestedScopes,
+      capabilities: mergeCapabilities(account.capabilities ?? {}, jwtKey.capabilityOverrides ?? {}),
+    },
+  };
 }

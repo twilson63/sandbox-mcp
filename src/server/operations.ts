@@ -4,8 +4,12 @@ const DEFAULT_CONTEXT: SandboxTenantContext = { tenantId: 'default', sandboxName
 
 export function createSandboxOperations(sandbox: SandboxProvider) {
   return {
-    async start(context: SandboxTenantContext = DEFAULT_CONTEXT) {
-      return await sandbox.start(context);
+    async start(input: { snapshot?: string } = {}, context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.start(context, { snapshot: input.snapshot });
+    },
+
+    async listSnapshots(context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.listSnapshots(context);
     },
 
     async status(context: SandboxTenantContext = DEFAULT_CONTEXT) {
@@ -14,6 +18,14 @@ export function createSandboxOperations(sandbox: SandboxProvider) {
 
     async reset(context: SandboxTenantContext = DEFAULT_CONTEXT) {
       return await sandbox.reset(context);
+    },
+
+    async destroy(context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.destroy(context);
+    },
+
+    async archive(context: SandboxTenantContext = DEFAULT_CONTEXT) {
+      return await sandbox.archive(context);
     },
 
     async listFiles(input: { path?: string } = {}, context: SandboxTenantContext = DEFAULT_CONTEXT) {

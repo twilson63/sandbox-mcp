@@ -6,10 +6,15 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 
 import { createHttpServer } from '../dist/server/httpServer.js';
 
-function createOperations() {
+function createOperations(calls = []) {
   return {
-    async start() {
-      return { workspaceId: 'ws-1', state: 'running', previewUrl: null, provider: 'test' };
+    async start(input = {}) {
+      calls.push(['start', input]);
+      return { workspaceId: 'ws-1', state: 'running', previewUrl: null, provider: 'test', ...(input.snapshot ? { snapshot: input.snapshot } : {}) };
+    },
+    async listSnapshots() {
+      calls.push(['listSnapshots']);
+      return { snapshots: [{ name: 'browser' }, { name: 'node' }], defaultSnapshot: 'browser' };
     },
     async status() {
       return { workspaceId: null, state: 'not_started', previewUrl: null, provider: 'test' };
@@ -39,8 +44,9 @@ function createOperations() {
 }
 
 test('HTTP MCP endpoint supports authenticated tool listing and calls', async (t) => {
+  const calls = [];
   const server = createHttpServer({
-    operations: createOperations(),
+    operations: createOperations(calls),
     apiKeys: [{ name: 'test-client', key: 'secret', scopes: ['read', 'write', 'exec'] }],
   });
 
@@ -69,6 +75,23 @@ test('HTTP MCP endpoint supports authenticated tool listing and calls', async (t
   const tools = await client.listTools();
   assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_status'));
   assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_reset'));
+  assert.ok(tools.tools.some((tool) => tool.name === 'sandbox_list_snapshots'));
+
+  const snapshots = await client.callTool({ name: 'sandbox_list_snapshots', arguments: {} });
+  assert.deepEqual(JSON.parse(snapshots.content[0].text), {
+    snapshots: [{ name: 'browser' }, { name: 'node' }],
+    defaultSnapshot: 'browser',
+  });
+
+  const started = await client.callTool({ name: 'sandbox_start', arguments: { sandbox: 'browser-session', snapshot: 'browser' } });
+  assert.deepEqual(JSON.parse(started.content[0].text), {
+    workspaceId: 'ws-1',
+    state: 'running',
+    previewUrl: null,
+    provider: 'test',
+    snapshot: 'browser',
+  });
+  assert.deepEqual(calls.slice(0, 2), [['listSnapshots'], ['start', { snapshot: 'browser' }]]);
 
   const result = await client.callTool({ name: 'sandbox_status', arguments: {} });
   assert.equal(result.content.length, 1);
@@ -111,6 +134,13 @@ test('HTTP MCP endpoint enforces tool scopes', async (t) => {
 
   const readResult = await client.callTool({ name: 'sandbox_status', arguments: {} });
   assert.equal(JSON.parse(readResult.content[0].text).provider, 'test');
+
+  const snapshots = await client.callTool({ name: 'sandbox_list_snapshots', arguments: {} });
+  assert.equal(JSON.parse(snapshots.content[0].text).defaultSnapshot, 'browser');
+
+  const startDenied = await client.callTool({ name: 'sandbox_start', arguments: { snapshot: 'browser' } });
+  assert.equal(startDenied.isError, true);
+  assert.match(startDenied.content[0].text, /missing required scope write/i);
 
   const denied = await client.callTool({ name: 'sandbox_run_command', arguments: { command: 'pwd' } });
   assert.equal(denied.isError, true);
