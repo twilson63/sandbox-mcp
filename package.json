@@ -17,7 +17,7 @@
     "start:http": "node dist/scripts/http-server.js"
   },
   "dependencies": {
-    "@daytona/sdk": "^0.169.0",
+    "@daytona/sdk": "^0.192.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@types/node": "^25.9.0",
     "@types/pg": "^8.20.0",
