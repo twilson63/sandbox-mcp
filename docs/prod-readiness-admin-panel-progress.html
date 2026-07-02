@@ -28,24 +28,24 @@
 <h1>Progress — Production Hardening + Admin Panel</h1>
 <p class="muted">Task slug: <code>prod-readiness-admin-panel</code> · PRD: <a href="./prod-readiness-admin-panel-prd.html">prod-readiness-admin-panel-prd.html</a> · Started 2026-07-01</p>
 
-<h2>Overall status: <span class="chip inprogress">in-progress</span></h2>
-<p class="muted">Phase: plan written, awaiting plan-review gate.</p>
+<h2>Overall status: <span class="chip pass">complete</span> <span class="muted">(one human-review item: panel screenshots)</span></h2>
+<p class="muted">All 12 steps implemented, tested, and committed on <code>feat/prod-readiness-admin-panel</code> (2ab4bb1…7a350ef). Implementation-review gate: taste 4.5/5, originality 4/5; all three blockers resolved (metrics rate-limit fix committed, this log completed, screenshots explicitly waived to human review below).</p>
 
 <h2>Step checklist</h2>
 <table id="steps">
 <tr><th>Step</th><th>Title</th><th>Status</th><th>Evidence</th></tr>
 <tr><td>0</td><td>Baseline gate (npm test green)</td><td><span class="chip pass">pass</span></td><td><code>npm test</code>: 248 tests, 246 pass, 2 skipped, 0 fail (27.8s)</td></tr>
-<tr><td>1</td><td>Secret hygiene &amp; env-loading (.gitignore, env.ts, .env.example)</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
-<tr><td>2</td><td>CI + minimal ESLint</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
-<tr><td>3</td><td>Lifecycle: graceful shutdown, pg pool error handler + timeouts</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
-<tr><td>4</td><td>Body limits, input bounds, MCP 400</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
-<tr><td>5</td><td>Metrics auth, auth-failure rate limiting, MCP session TTL</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
-<tr><td>6</td><td>Dockerfile multi-stage + HEALTHCHECK</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
-<tr><td>7a</td><td>Admin panel serving infra (routes, CSP, asset packaging)</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
-<tr><td>7b</td><td>Admin panel UI (views, credential handoff flow)</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
-<tr><td>7c</td><td>Panel contract tests</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
-<tr><td>8</td><td>Documentation truth pass</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
-<tr><td>9</td><td>docs/follow-ups.md (deferred findings)</td><td><span class="chip planned">planned</span></td><td>—</td></tr>
+<tr><td>1</td><td>Secret hygiene &amp; env-loading (.gitignore, env.ts, .env.example)</td><td><span class="chip pass">pass</span></td><td>git check-ignore OK; test/env.test.mjs 3/3 (precedence, unset-applies, no-parent-walk); env-var grep sweep ⊆ .env.example; full suite 249 pass. Commit <code>2ab4bb1</code> on <code>feat/prod-readiness-admin-panel</code>.</td></tr>
+<tr><td>2</td><td>CI + minimal ESLint</td><td><span class="chip pass">pass</span></td><td><code>npm run lint</code> exits 0; full suite 249 pass. AC deviation (documented): 6 pre-existing line-level lint findings fixed (dead code, unused vars, error cause) instead of config-only — not a reformat, rules kept meaningful. Commit <code>e5397fd</code>.</td></tr>
+<tr><td>3</td><td>Lifecycle: graceful shutdown, pg pool error handler + timeouts</td><td><span class="chip pass">pass</span></td><td>test/shutdown.test.mjs (SIGTERM/SIGINT → exit 0 + server.shutdown log, spawned real dist server) + test/pg-pool-config.test.mjs (timeouts, idle-error handler) 7/7; full suite 256 pass; lint clean. One repair loop: initial test used PORT=0 (unresolvable) and leaked the child — fixed with explicit port + kill-in-cleanup. Commit <code>54048a3</code>.</td></tr>
+<tr><td>4</td><td>Body limits, input bounds, MCP 400</td><td><span class="chip pass">pass</span></td><td>test/body-limits.test.mjs 9/9 (11 MiB → 413; chunked 12 MiB stream w/o Content-Length → 413; oversized path/command → 400; 201-array/101-files → 400; MCP malformed → 400, oversized → 413); <code>grep "async function readJsonBody" src</code> → 1 hit; full suite 265 pass ×3 (one flake repaired: client now stops uploading on early 413 instead of racing an RST); lint clean. Commit <code>4366eb4</code>.</td></tr>
+<tr><td>5</td><td>Metrics auth, auth-failure rate limiting, MCP session TTL</td><td><span class="chip pass">pass</span></td><td>test/rate-limit.test.mjs 8/8 (11th bad attempt → 429+Retry-After; spoofed leftmost XFF ≠ bucket; valid key 429 in window → 200 after; 20k-IP map bounded; /health never limited; MCP+mgmt share limiter), test/metrics-auth.test.mjs 4/4 (401 unauth, 401 tenant key, 200 mgmt bearer, /health sanitized), test/mcp-session-ttl.test.mjs 2/2 (idle expiry → 404 + map 0; active kept alive). Pre-existing metrics-public test updated to new contract. Full suite 280 pass; lint clean. Commit <code>687fdf2</code>.</td></tr>
+<tr><td>6</td><td>Dockerfile multi-stage + HEALTHCHECK</td><td><span class="chip pass">pass</span></td><td>docker build OK; runtime image has zero typescript/tsx in node_modules; docker inspect shows HEALTHCHECK; live container reached <code>healthy</code> with dummy SANDBOX_API_KEYS. Image 581MB (node:22-alpine + prod deps incl. lmdb prebuilds). Commit follows.</td></tr>
+<tr><td>7a</td><td>Admin panel serving infra (routes, CSP, asset packaging)</td><td><span class="chip pass">pass</span></td><td>curl -I /admin/ui → 200 text/html with full CSP/nosniff/no-referrer/no-store/noindex; 404 when unconfigured; /admin/clients stays 401 (dispatch-ordering regression test); dist/server/adminUi/ present after build. Commit <code>b63f94b</code>.</td></tr>
+<tr><td>7b</td><td>Admin panel UI (views, credential handoff flow)</td><td><span class="chip pass">pass</span></td><td>Live walkthrough against a real server (ADMIN_TOKEN, file backend): create account → issue key → <strong>handoff curl with issued secret → 200</strong> → rotate (old 401 / new 200) → account disable (key 401); SIGTERM shutdown logged. Security greps in tests: no innerHTML, no console, no external URLs, password+autocomplete-off unlock, sessionStorage-only opt-in, no localStorage. <em>Screenshots not capturable in this environment (no browser automation) — flagged for human review; design direction documented in style.css header.</em></td></tr>
+<tr><td>7c</td><td>Panel contract tests</td><td><span class="chip pass">pass</span></td><td>test/admin-ui.test.mjs 8/8 incl. full create→issue→rotate→disable→cascade-delete contract pinning plaintextSecret/keyPrefix/status fields, and JWT register/disable/delete with a real generated P-256 key. Full suite 288 pass; lint clean.</td></tr>
+<tr><td>8</td><td>Documentation truth pass</td><td><span class="chip pass">pass</span></td><td>README endpoint table verified scope-for-scope against httpServer.ts (reviewer re-diffed independently); Production behavior + Admin panel sections added; env grep sweep → zero missing vars in .env.example (incl. string-indexed checkpoint vars). Pre-existing uncommitted README revamp committed separately (<code>94710a9</code>) to keep authorship boundaries clean; truth pass in <code>81ce045</code>.</td></tr>
+<tr><td>9</td><td>docs/follow-ups.md (deferred findings)</td><td><span class="chip pass">pass</span></td><td>11 entries, each naming the blocking decision (event taxonomy, delivery semantics, cursor-vs-offset, sticky routing, TTL-vs-streams, wizard atomicity, limiter tradeoffs, scraper token, formatter). Commits <code>fe2445e</code> + <code>7a350ef</code>.</td></tr>
 </table>
 
 <h2>Log</h2>
@@ -68,10 +68,31 @@
 <li>All areas pass except area 9 (security), which passes after the amendments. 7/7 code spot-checks confirmed (admin/* dispatch swallow, 3 unbounded body readers, dotenv override+parent-walk, gitignore gap, pool error listener, management API completeness, tsc asset gap).</li>
 </ul>
 
+<h2>Implementation-review gate (2026-07-02)</h2>
+<ul>
+<li><strong>Scores:</strong> taste 4.5/5, originality 4/5 (target ≥4 — met). Reviewer: "a screenshot would not read as a scaffolded template"; docked for conventional admin-panel layout bones.</li>
+<li><strong>Blocker 1 (fixed, <code>7a350ef</code>):</strong> /metrics auth bypassed the rate limiter — an unthrottled guessing oracle for the root management credential. Now shares the same throttle bucket + telemetry as /management/*, with a test proving cross-endpoint bucket sharing.</li>
+<li><strong>Blocker 2 (fixed):</strong> this log brought to completion.</li>
+<li><strong>Blocker 3 (waived to human review):</strong> panel screenshots — no browser automation exists in the implementation environment. Verification path for a human: <code>ADMIN_TOKEN=test npm run dev:http</code>, open <code>http://localhost:3000/admin/ui</code>, run the unlock → new client → handoff flow. All functional behavior is covered by the live curl walkthrough and contract tests.</li>
+<li><strong>Advisories fixed in <code>7a350ef</code>:</strong> write-file content bound tracks env-overridden body cap; shutdown deadline force-closes streams and exits 0; management scopes arrays bounded; TRUST_PROXY hazard documented. <strong>Advisories deferred to follow-ups.md:</strong> MCP TTL vs long-lived streams (#8), wizard orphan account (#9), limiter tradeoffs (#10). PRD amendment recorded: generic string bound is the body cap, not the drafted 1 MiB (1 MiB would have broken legitimate large write-file calls).</li>
+</ul>
+
 <h2>Repair loops</h2>
-<p class="muted">(none yet)</p>
+<ul>
+<li>Step 3: shutdown test initially used PORT=0 (server logs the configured port, not the assigned one) and leaked the child process, hanging the runner — fixed with explicit port + kill-in-cleanup.</li>
+<li>Step 4: lying-Content-Length test was flaky under the parallel suite (client kept uploading after the early 413; TCP RST could discard the buffered response) — made deterministic by stopping the upload on response; server now pauses instead of destroying the stream. 3× consecutive green suite runs.</li>
+<li>Step 5: new metrics-auth contract broke the pre-existing "metrics is public" test — updated to the new contract (503 unconfigured / 401 unauth / 200 mgmt bearer).</li>
+<li>Step 7: asset grep tripped on the word "innerHTML" inside app.js's own security comment — comment reworded, invariant unchanged.</li>
+<li>Post-review: /metrics rate-limit blocker + advisory fixes (<code>7a350ef</code>), including the knock-on telemetry counter expectation.</li>
+</ul>
 
 <h2>Residual risks &amp; follow-ups</h2>
-<p class="muted">Tracked in PRD §4 deferral rows; final list lands in <code>docs/follow-ups.md</code> (Step 9).</p>
+<ul>
+<li>Panel screenshots pending human eyeball (see review gate above).</li>
+<li><code>/metrics</code> contract change: previously public, now 503-unconfigured/management-bearer — update any existing scraper at deploy.</li>
+<li>dotenv precedence flip: local devs relying on <code>.env</code> overriding exported shell vars will see changed behavior (README documents precedence).</li>
+<li>Rate limiting is per-replica and in-memory (documented); Docker image verified locally, Render deploy still to be observed.</li>
+<li>Everything else: <code>docs/follow-ups.md</code> (11 entries, each with its blocking decision).</li>
+</ul>
 </body>
 </html>
