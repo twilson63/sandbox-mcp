@@ -9,10 +9,15 @@ import { authenticateSandboxRequest, type ApiKeyRecord } from './auth.js';
 import { createMcpServer } from './mcpServer.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
+import { BadRequestError, DEFAULT_MAX_BODY_BYTES, PayloadTooLargeError, readJsonBody, resolveMaxBodyBytes } from './validation.js';
+import { clientKey, type AuthFailureRateLimiter } from './rateLimit.js';
+
+const DEFAULT_SESSION_TTL_MS = 30 * 60 * 1000;
 
 type SessionEntry = {
   transport: StreamableHTTPServerTransport;
   authPolicy: SessionAuthPolicy;
+  lastSeenAt: number;
 };
 
 type SessionAuthPolicy = {
@@ -27,14 +32,33 @@ export type McpHttpHandlerOptions = {
   managedIdentityStore?: ManagedIdentityStore;
   telemetry?: InMemoryTelemetry;
   logger?: (event: LogEvent) => void;
+  rateLimiter?: AuthFailureRateLimiter;
+  trustProxy?: boolean;
+  /** Idle-session eviction TTL; defaults to MCP_SESSION_TTL_MS or 30 min. */
+  sessionTtlMs?: number;
 };
 
 export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
   const sessions = new Map<string, SessionEntry>();
   const telemetry = options.telemetry ?? new InMemoryTelemetry();
   const logger = options.logger ?? defaultLogger;
+  const sessionTtlMs = options.sessionTtlMs ?? resolveSessionTtlMs(process.env.MCP_SESSION_TTL_MS);
 
-  return async function handleMcpRequest(request: IncomingMessage, response: ServerResponse) {
+  // Sessions are in-memory: without eviction, abandoned transports
+  // accumulate for the life of the process.
+  const sweep = setInterval(() => {
+    const cutoff = Date.now() - sessionTtlMs;
+    for (const [sessionId, entry] of sessions) {
+      if (entry.lastSeenAt < cutoff) {
+        sessions.delete(sessionId);
+        void entry.transport.close().catch(() => undefined);
+        logger({ level: 'info', event: 'mcp.session_expired', transport: 'mcp', sessionId, outcome: 'expired' });
+      }
+    }
+  }, Math.min(sessionTtlMs, 60_000));
+  sweep.unref();
+
+  const handleMcpRequest = async function handleMcpRequest(request: IncomingMessage, response: ServerResponse) {
     const started = Date.now();
     const requestId = readHeader(request, 'x-request-id') ?? randomUUID();
     response.setHeader('X-Request-Id', requestId);
@@ -47,8 +71,20 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
       return;
     }
 
+    const client = clientKey(request, options.trustProxy ?? false);
+    if (options.rateLimiter) {
+      const throttle = options.rateLimiter.check(client);
+      if (throttle.throttled) {
+        response.setHeader('Retry-After', String(throttle.retryAfterSeconds));
+        sendJson(response, 429, { error: 'Too many failed authentication attempts. Retry later.' });
+        logger({ level: 'warn', event: 'mcp.rate_limited', transport: 'mcp', requestId, statusCode: 429, outcome: 'rate_limited', durationMs: Date.now() - started });
+        return;
+      }
+    }
+
     const auth = await authenticateSandboxRequest(request.headers.authorization, options.apiKeys, options.managedIdentityStore);
     if (!auth.ok) {
+      if (auth.status === 401) options.rateLimiter?.recordFailure(client);
       telemetry.recordMcpAuthFailure();
       response.setHeader('WWW-Authenticate', 'Bearer');
       sendJson(response, auth.status, { error: auth.error });
@@ -76,6 +112,7 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
         return;
       }
 
+      existing.lastSeenAt = Date.now();
       await existing.transport.handleRequest(request, response);
       return;
     }
@@ -85,7 +122,18 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
       return;
     }
 
-    const body = await readJsonBody(request);
+    let body: unknown;
+    try {
+      body = await readJsonBody(request, { maxBytes: resolveMaxBodyBytes(process.env.SANDBOX_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES) });
+    } catch (error) {
+      if (error instanceof BadRequestError || error instanceof PayloadTooLargeError) {
+        const statusCode = error instanceof PayloadTooLargeError ? 413 : 400;
+        sendJson(response, statusCode, { error: error.message });
+        logger({ level: 'warn', event: 'mcp.request_completed', transport: 'mcp', requestId, statusCode, outcome: 'error', durationMs: Date.now() - started, error: error.message });
+        return;
+      }
+      throw error;
+    }
 
     if (sessionId) {
       const existing = sessions.get(sessionId);
@@ -98,6 +146,7 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
         return;
       }
 
+      existing.lastSeenAt = Date.now();
       await existing.transport.handleRequest(request, response, body);
       return;
     }
@@ -117,7 +166,7 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (newSessionId) => {
-        sessions.set(newSessionId, { transport, authPolicy });
+        sessions.set(newSessionId, { transport, authPolicy, lastSeenAt: Date.now() });
         telemetry.recordMcpSessionStarted();
         logger({ level: 'info', event: 'mcp.session_started', transport: 'mcp', requestId, tenantId: auth.apiKey.name, statusCode: 200, outcome: 'success', durationMs: Date.now() - started, sessionId: newSessionId });
       },
@@ -146,8 +195,17 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
     await server.connect(transport);
     await transport.handleRequest(request, response, body);
   };
+
+  /** Visible for tests: live session count. */
+  handleMcpRequest.sessionCount = () => sessions.size;
+  return handleMcpRequest;
 }
 
+
+function resolveSessionTtlMs(raw: string | undefined): number {
+  const value = raw?.trim() ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_SESSION_TTL_MS;
+}
 
 function authPolicyFromApiKey(apiKey: ApiKeyRecord): SessionAuthPolicy {
   return {
@@ -197,21 +255,6 @@ function stableJson(value: unknown): string {
       .join(',')}}`;
   }
   return JSON.stringify(value);
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-
-  for await (const chunk of request) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-
-  if (chunks.length === 0) return undefined;
-
-  const text = Buffer.concat(chunks).toString('utf8').trim();
-  if (!text) return undefined;
-
-  return JSON.parse(text);
 }
 
 function readHeader(request: IncomingMessage, name: string): string | undefined {

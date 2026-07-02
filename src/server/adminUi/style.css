@@ -1,0 +1,422 @@
+/*
+ * sandbox-mcp control plane — aesthetic direction.
+ *
+ * Ops-room, not hacker-movie: a deep blue-slate dark (never pure black) with
+ * phosphor-AMBER as the single primary accent, used only for credential
+ * actions and the wordmark. Green appears solely as the `active` status
+ * semantic, red solely on destructive actions — color always encodes meaning,
+ * never decoration. Monospace (system ui-monospace) carries the identity:
+ * wordmark, eyebrows, slugs, key prefixes, timestamps, code. The signature
+ * element is the one-time credential handoff ticket: a perforated receipt
+ * with a "SHOWN ONCE" stamp. Everything else stays quiet and dense.
+ */
+
+:root {
+  --bg: #10151a;
+  --panel: #171e26;
+  --panel-2: #1d2530;
+  --line: #2b3642;
+  --ink: #dde5ec;
+  --dim: #8fa0ae;
+  --amber: #e8a13c;
+  --amber-dim: #8a6224;
+  --green: #4cc38a;
+  --red: #e0604c;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.5 var(--sans);
+  min-height: 100vh;
+}
+
+:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* ── Command bar ───────────────────────────────────────────────────────── */
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .7rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.wordmark {
+  font-family: var(--mono);
+  font-size: .95rem;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.wordmark .accent { color: var(--amber); }
+.wordmark .sub { color: var(--dim); }
+
+.bar-state {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  font-family: var(--mono);
+  font-size: .78rem;
+  color: var(--dim);
+}
+
+/* ── Layout ────────────────────────────────────────────────────────────── */
+
+main {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem 4rem;
+}
+
+.eyebrow {
+  font-family: var(--mono);
+  font-size: .72rem;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--dim);
+  margin: 0 0 .35rem;
+}
+
+h1 {
+  font-size: 1.35rem;
+  font-weight: 600;
+  margin: 0 0 1rem;
+}
+h2 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 2rem 0 .6rem;
+}
+
+.view-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.muted { color: var(--dim); }
+.mono { font-family: var(--mono); font-size: .88em; }
+
+/* ── Banners ───────────────────────────────────────────────────────────── */
+
+.banner {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--red);
+  background: var(--panel);
+  padding: .6rem .9rem;
+  margin: 0 0 1rem;
+  border-radius: 4px;
+  font-size: .9rem;
+}
+.banner.info { border-left-color: var(--amber); }
+
+/* ── Controls ──────────────────────────────────────────────────────────── */
+
+button {
+  font: 600 .85rem var(--sans);
+  color: var(--ink);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: .45rem .9rem;
+  cursor: pointer;
+}
+button:hover { border-color: var(--dim); }
+
+button.primary {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #14100a;
+}
+button.primary:hover { background: #f0b155; border-color: #f0b155; }
+
+button.danger {
+  color: var(--red);
+  border-color: #59332c;
+}
+button.danger:hover { border-color: var(--red); }
+
+button.ghost {
+  background: none;
+  border-color: transparent;
+  color: var(--dim);
+  font-weight: 500;
+}
+button.ghost:hover { color: var(--ink); border-color: var(--line); }
+
+button:disabled { opacity: .5; cursor: default; }
+
+label {
+  display: block;
+  font-size: .8rem;
+  color: var(--dim);
+  margin: .9rem 0 .25rem;
+}
+
+input[type="text"], input[type="password"], input[type="number"], textarea {
+  width: 100%;
+  font: .9rem var(--mono);
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: .5rem .65rem;
+}
+input:focus, textarea:focus { border-color: var(--amber-dim); outline: none; }
+textarea { min-height: 7rem; resize: vertical; }
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  font-size: .85rem;
+  color: var(--ink);
+  margin: .35rem 1.25rem .35rem 0;
+}
+.check input { accent-color: var(--amber); }
+
+.form-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1.25rem 1.4rem 1.4rem;
+  max-width: 34rem;
+}
+
+.form-actions {
+  display: flex;
+  gap: .6rem;
+  margin-top: 1.25rem;
+}
+
+.field-error {
+  color: var(--red);
+  font-size: .8rem;
+  margin-top: .3rem;
+}
+
+/* ── Unlock ────────────────────────────────────────────────────────────── */
+
+.unlock-wrap {
+  max-width: 26rem;
+  margin: 9vh auto 0;
+}
+.unlock-wrap .form-card { max-width: none; }
+.unlock-note {
+  font-size: .8rem;
+  color: var(--dim);
+  margin-top: 1rem;
+  line-height: 1.55;
+}
+
+/* ── Tables ────────────────────────────────────────────────────────────── */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .86rem;
+}
+th {
+  font-family: var(--mono);
+  font-size: .68rem;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--dim);
+  font-weight: 500;
+  text-align: left;
+  padding: .45rem .6rem;
+  border-bottom: 1px solid var(--line);
+}
+td {
+  padding: .55rem .6rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+td.mono, td .mono { font-family: var(--mono); font-size: .82rem; }
+td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+tr.row-link { cursor: pointer; }
+tr.row-link:hover td { background: var(--panel); }
+.row-actions { display: flex; gap: .35rem; justify-content: flex-end; flex-wrap: wrap; }
+.row-actions button { padding: .25rem .6rem; font-size: .75rem; }
+
+/* ── Badges ────────────────────────────────────────────────────────────── */
+
+.badge {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: .68rem;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  padding: .1em .55em;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--dim);
+}
+.badge.active { color: var(--green); border-color: #24513c; }
+.badge.disabled { color: var(--amber); border-color: #5c451e; }
+.badge.revoked { color: var(--red); border-color: #59332c; }
+
+/* ── Empty state ───────────────────────────────────────────────────────── */
+
+.empty {
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  padding: 2.5rem 1.5rem;
+  text-align: center;
+  color: var(--dim);
+}
+.empty p { margin: 0 0 1rem; }
+
+/* ── Signature: the one-time handoff ticket ────────────────────────────── */
+
+.ticket {
+  position: relative;
+  max-width: 46rem;
+  background: var(--panel);
+  border: 1px solid var(--amber-dim);
+  border-radius: 8px;
+  padding: 1.5rem 1.75rem 1.75rem;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ticket { animation: ticket-in .25s ease-out; }
+  @keyframes ticket-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
+/* perforated tear line */
+.ticket::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 3.4rem;
+  border-top: 1px dashed var(--amber-dim);
+  opacity: .6;
+}
+
+.ticket-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding-bottom: 1.4rem;
+}
+.ticket-head .eyebrow { color: var(--amber); margin: 0; }
+
+.stamp {
+  font-family: var(--mono);
+  font-size: .66rem;
+  letter-spacing: .18em;
+  color: var(--amber);
+  border: 1.5px solid var(--amber);
+  border-radius: 3px;
+  padding: .15em .5em;
+  transform: rotate(-4deg);
+  opacity: .85;
+  user-select: none;
+}
+
+.secret-box {
+  display: flex;
+  gap: .6rem;
+  align-items: center;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: .7rem .85rem;
+  margin: .85rem 0 0;
+}
+.secret-box code {
+  font-family: var(--mono);
+  font-size: .95rem;
+  color: var(--amber);
+  word-break: break-all;
+  flex: 1;
+}
+
+.handoff-block {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: .85rem 1rem;
+  margin-top: .85rem;
+  font-family: var(--mono);
+  font-size: .78rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--ink);
+}
+
+.ticket-warn {
+  font-size: .8rem;
+  color: var(--dim);
+  margin-top: 1rem;
+}
+.ticket-warn strong { color: var(--amber); font-weight: 600; }
+
+/* ── Detail header ─────────────────────────────────────────────────────── */
+
+.detail-head {
+  display: flex;
+  align-items: center;
+  gap: .8rem;
+  flex-wrap: wrap;
+}
+.detail-head h1 { margin: 0; }
+.detail-head .slug { font-family: var(--mono); color: var(--dim); font-size: .85rem; }
+.detail-meta {
+  font-family: var(--mono);
+  font-size: .75rem;
+  color: var(--dim);
+  margin: .4rem 0 1.4rem;
+}
+
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin: 2rem 0 .6rem;
+}
+.section-head h2 { margin: 0; }
+
+/* ── Wizard steps ──────────────────────────────────────────────────────── */
+
+.steps {
+  display: flex;
+  gap: .75rem;
+  font-family: var(--mono);
+  font-size: .72rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--dim);
+  margin-bottom: 1.2rem;
+}
+.steps .on { color: var(--amber); }
+
+/* ── Small screens ─────────────────────────────────────────────────────── */
+
+@media (max-width: 560px) {
+  .bar { flex-wrap: wrap; }
+  main { padding: 1rem .8rem 3rem; }
+  th:nth-child(n+4), td:nth-child(n+4):not(:last-child) { display: none; }
+  .row-actions { justify-content: flex-start; }
+}

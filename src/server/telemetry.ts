@@ -11,7 +11,7 @@ export type LogEvent = {
   sandboxName?: string;
   statusCode?: number;
   durationMs?: number;
-  outcome?: 'success' | 'error' | 'forbidden' | 'unauthorized';
+  outcome?: 'success' | 'error' | 'forbidden' | 'unauthorized' | 'rate_limited' | 'expired';
   error?: string;
   [key: string]: unknown;
 };

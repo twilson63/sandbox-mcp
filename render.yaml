@@ -28,6 +28,10 @@ services:
         sync: false
       - key: SANDBOX_MANAGEMENT_KEY
         sync: false
+      # Render terminates TLS at its LB and appends the client IP as the
+      # rightmost X-Forwarded-For hop; required for per-IP auth rate limits.
+      - key: TRUST_PROXY
+        value: "true"
       # Horizontal scale: set STATE_BACKEND=postgres and DATABASE_URL to run
       # multiple replicas behind the LB sharing one Postgres. With postgres,
       # the persistent disk below is not required for sandbox state.

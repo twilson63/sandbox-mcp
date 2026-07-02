@@ -107,7 +107,7 @@ test('destroy: already-gone workspace (not found) is treated as success', async 
 });
 
 test('destroy: transient (non-recoverable) failure does NOT clear the mapping', async () => {
-  const { provider, sandboxes } = makeProvider({ getImpl: async (id) => { throw new Error('Daytona connection timeout'); } });
+  const { provider, sandboxes } = makeProvider({ getImpl: async (_id) => { throw new Error("Daytona connection timeout"); } });
   const started = await provider.start(DEFAULT_CONTEXT);
   const id = started.workspaceId;
   void sandboxes;

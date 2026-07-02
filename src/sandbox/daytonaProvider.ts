@@ -569,7 +569,9 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       }
       await this.clearSandboxState(context);
       const restarted = await this.start(context);
-      if (restarted.state === 'error') throw new Error(restarted.error || 'Failed to recover sandbox');
+      if (restarted.state === 'error') {
+        throw new Error(restarted.error || 'Failed to recover sandbox', { cause: error });
+      }
       return await operation();
     }
   }

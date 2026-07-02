@@ -3,13 +3,29 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 import type { ManagedIdentityStore } from '../management/storage.js';
 import type { SandboxTenantContext } from '../sandbox/types.js';
-import { authenticateSandboxRequest, type ApiKeyRecord } from './auth.js';
+import { createAdminUiHandler, isAdminUiPath } from './adminUi.js';
+import { authenticateManagementKey, authenticateSandboxRequest, type ApiKeyRecord } from './auth.js';
+import { clientKey, resolveRateLimiterFromEnv, resolveTrustProxy, type AuthFailureRateLimiter } from './rateLimit.js';
 import { ForbiddenError, requireScopes, type Scope } from './authorization.js';
 import { createMcpHttpHandler } from './httpMcp.js';
 import { createManagementApiHandler, type AuditEvent } from './managementApi.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
-import { BadRequestError, optionalEncoding, optionalPositiveInt, optionalString, requireFilePushArray, requireString, requireStringArray } from './validation.js';
+import {
+  BadRequestError,
+  DEFAULT_MAX_BODY_BYTES,
+  MAX_COMMAND_LENGTH,
+  MAX_PATH_LENGTH,
+  PayloadTooLargeError,
+  optionalEncoding,
+  optionalPositiveInt,
+  optionalString,
+  readJsonBody,
+  requireFilePushArray,
+  requireString,
+  requireStringArray,
+  resolveMaxBodyBytes,
+} from './validation.js';
 
 export type HttpServerOptions = {
   operations: SandboxOperations;
@@ -23,18 +39,23 @@ export type HttpServerOptions = {
   logger?: (event: LogEvent) => void;
   /** Optional backend reachability probe surfaced on GET /health. */
   healthProbe?: () => Promise<{ backend: string; ok: boolean; error?: string }>;
+  /** Override the auth-failure rate limiter (tests). */
+  rateLimiter?: AuthFailureRateLimiter;
 };
 
 class ServiceUnavailableError extends Error {}
 
 async function probeBackend(
   healthProbe: (() => Promise<{ backend: string; ok: boolean; error?: string }>) | undefined,
-): Promise<{ backend: string; ok: boolean; error?: string } | null> {
+): Promise<{ backend: string; ok: boolean } | null> {
   if (!healthProbe) return null;
+  // Raw probe error strings can leak infra details (hosts, drivers) to
+  // unauthenticated callers; /health only reports the boolean.
   try {
-    return await healthProbe();
-  } catch (error) {
-    return { backend: 'unknown', ok: false, error: error instanceof Error ? error.message : 'health probe failed' };
+    const result = await healthProbe();
+    return { backend: result.backend, ok: result.ok };
+  } catch {
+    return { backend: 'unknown', ok: false };
   }
 }
 
@@ -43,36 +64,44 @@ export function createHttpServer(options: HttpServerOptions): Server {
   const telemetry = options.telemetry ?? new InMemoryTelemetry();
   const logger = options.logger ?? defaultLogger;
   const isConfigured = apiKeys.length > 0 || !!options.managedIdentityStore;
-  const mcpHandler = createMcpHttpHandler({ operations, apiKeys, managedIdentityStore: options.managedIdentityStore, telemetry, logger });
+  const maxBodyBytes = resolveMaxBodyBytes(process.env.SANDBOX_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES);
+  const managementKey = options.adminToken?.trim() ? options.adminToken : options.managementKey;
+  const rateLimiter = options.rateLimiter ?? resolveRateLimiterFromEnv();
+  const trustProxy = resolveTrustProxy();
+  const adminUiHandler = createAdminUiHandler({ enabled: !!managementKey?.trim() });
+  const mcpHandler = createMcpHttpHandler({ operations, apiKeys, managedIdentityStore: options.managedIdentityStore, telemetry, logger, rateLimiter, trustProxy });
   const managementHandler = createManagementApiHandler({
-    managementKey: options.adminToken?.trim() ? options.adminToken : options.managementKey,
+    managementKey,
     store: options.managedIdentityStore,
     onAuditEvent: options.onAuditEvent,
     telemetry,
     logger,
+    rateLimiter,
+    trustProxy,
   });
 
   const routes: Record<string, { scopes?: Scope[]; handler: (body: any, context: SandboxTenantContext) => Promise<unknown> }> = {
     'GET /health': { handler: async () => ({ ok: true, configured: isConfigured, commit: process.env.BUILD_COMMIT ?? process.env.RENDER_GIT_COMMIT ?? 'unknown', auth: { apiKeysConfigured: apiKeys.length }, backend: await probeBackend(options.healthProbe) }) },
-    'GET /metrics': { handler: async () => telemetry.getSnapshot() },
     'GET /sandbox/status': { scopes: ['read'], handler: async (_body, context) => await operations.status(context) },
     'GET /sandbox/snapshots': { scopes: ['read'], handler: async (_body, context) => await operations.listSnapshots(context) },
     'GET /sandbox/checkpoints': { scopes: ['read'], handler: async (body, context) => await operations.listCheckpoints({ sandbox: optionalString(body, 'sandbox') }, context) },
     'POST /sandbox/start': { scopes: ['write'], handler: async (body, context) => await operations.start({ snapshot: optionalString(body, 'snapshot') }, context) },
-    'POST /sandbox/checkpoints': { scopes: ['write'], handler: async (body, context) => await operations.createCheckpoint({ sandbox: optionalString(body, 'sandbox'), name: optionalString(body, 'name'), description: optionalString(body, 'description'), timeoutSeconds: optionalPositiveInt(body, 'timeoutSeconds') }, context) },
-    'POST /sandbox/resume': { scopes: ['write'], handler: async (body, context) => await operations.resumeCheckpoint({ checkpointId: requireString(body, 'checkpointId'), sandbox: requireString(body, 'sandbox') }, context) },
+    'POST /sandbox/checkpoints': { scopes: ['write'], handler: async (body, context) => await operations.createCheckpoint({ sandbox: optionalString(body, 'sandbox'), name: optionalString(body, 'name'), description: optionalString(body, 'description', MAX_PATH_LENGTH), timeoutSeconds: optionalPositiveInt(body, 'timeoutSeconds') }, context) },
+    'POST /sandbox/resume': { scopes: ['write'], handler: async (body, context) => await operations.resumeCheckpoint({ checkpointId: requireString(body, 'checkpointId', 256), sandbox: requireString(body, 'sandbox', 256) }, context) },
     'POST /sandbox/reset': { scopes: ['write'], handler: async (_body, context) => await operations.reset(context) },
     'POST /sandbox/destroy': { scopes: ['write'], handler: async (_body, context) => await operations.destroy(context) },
     'POST /sandbox/archive': { scopes: ['write'], handler: async (_body, context) => await operations.archive(context) },
     'POST /sandbox/list-files': { scopes: ['read'], handler: async (body, context) => await operations.listFiles(body ?? {}, context) },
-    'POST /sandbox/read-file': { scopes: ['read'], handler: async (body, context) => await operations.readFile({ path: requireString(body, 'path') }, context) },
+    'POST /sandbox/read-file': { scopes: ['read'], handler: async (body, context) => await operations.readFile({ path: requireString(body, 'path', MAX_PATH_LENGTH) }, context) },
     'POST /sandbox/write-file': {
       scopes: ['write'],
       handler: async (body, context) =>
         await operations.writeFile(
           {
-            path: requireString(body, 'path'),
-            content: requireString(body, 'content'),
+            path: requireString(body, 'path', MAX_PATH_LENGTH),
+            // content is bounded by the (env-overridable) body cap, not the
+            // compile-time default.
+            content: requireString(body, 'content', maxBodyBytes),
           },
           context,
         ),
@@ -87,7 +116,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
     },
     'POST /sandbox/run-command': {
       scopes: ['exec'],
-      handler: async (body, context) => await operations.runCommand({ command: requireString(body, 'command') }, context),
+      handler: async (body, context) => await operations.runCommand({ command: requireString(body, 'command', MAX_COMMAND_LENGTH) }, context),
     },
     'POST /sandbox/run-app': { scopes: ['exec'], handler: async (_body, context) => await operations.runApp(context) },
     'POST /sandbox/preview': {
@@ -104,14 +133,46 @@ export function createHttpServer(options: HttpServerOptions): Server {
         return;
       }
 
+      if (url.pathname === '/metrics') {
+        // Telemetry (auth-failure counts, route stats) is operator data:
+        // require the management bearer rather than exposing it publicly.
+        // Guess attempts here count against the same throttle as
+        // /management/* — otherwise this endpoint is an unthrottled oracle
+        // for the root credential.
+        const client = clientKey(request, trustProxy);
+        const throttle = rateLimiter.check(client);
+        if (throttle.throttled) {
+          response.setHeader('Retry-After', String(throttle.retryAfterSeconds));
+          sendJson(response, 429, { error: 'Too many failed authentication attempts. Retry later.' });
+          return;
+        }
+        const auth = authenticateManagementKey(request.headers.authorization, managementKey);
+        if (!auth.ok) {
+          if (auth.status === 401) rateLimiter.recordFailure(client);
+          telemetry.recordManagementAuthFailure();
+          response.setHeader('WWW-Authenticate', 'Bearer');
+          sendJson(response, auth.status, { error: auth.error });
+          return;
+        }
+        sendJson(response, 200, telemetry.getSnapshot());
+        return;
+      }
+
+      // Must dispatch before the management handler: everything else under
+      // /admin/* is auth-walled, and the static panel must stay reachable.
+      if (isAdminUiPath(url.pathname)) {
+        adminUiHandler(request.method ?? 'GET', url.pathname, response);
+        return;
+      }
+
       if (url.pathname.startsWith('/management/') || url.pathname.startsWith('/admin/')) {
         if (await managementHandler(request, response)) return;
       }
 
-      await handleRequest(request, response, routes, apiKeys, options.managedIdentityStore, telemetry, logger);
+      await handleRequest(request, response, routes, apiKeys, options.managedIdentityStore, telemetry, logger, maxBodyBytes, rateLimiter, trustProxy);
     } catch (error) {
       const requestId = readHeader(request, 'x-request-id') ?? randomUUID();
-      const statusCode = error instanceof BadRequestError ? 400 : error instanceof ForbiddenError ? 403 : error instanceof ServiceUnavailableError ? 503 : 500;
+      const statusCode = error instanceof BadRequestError ? 400 : error instanceof ForbiddenError ? 403 : error instanceof PayloadTooLargeError ? 413 : error instanceof ServiceUnavailableError ? 503 : 500;
       telemetry.recordRestRequest(statusCode);
       logger({ level: statusCode >= 500 ? 'error' : 'warn', event: 'rest.request_completed', transport: 'rest', requestId, route: `${request.method ?? 'GET'} ${url.pathname}`, statusCode, outcome: statusCode === 403 ? 'forbidden' : 'error', error: error instanceof Error ? error.message : 'Internal server error' });
       sendJson(response, statusCode, {
@@ -129,6 +190,9 @@ async function handleRequest(
   managedIdentityStore: ManagedIdentityStore | undefined,
   telemetry: InMemoryTelemetry,
   logger: (event: LogEvent) => void,
+  maxBodyBytes: number,
+  rateLimiter: AuthFailureRateLimiter,
+  trustProxy: boolean,
 ) {
   const started = Date.now();
   const requestId = readHeader(request, 'x-request-id') ?? randomUUID();
@@ -147,13 +211,24 @@ async function handleRequest(
 
   let context: SandboxTenantContext = { tenantId: 'default', sandboxName: 'default' };
 
-  if (routeKey !== 'GET /health' && routeKey !== 'GET /metrics') {
+  if (routeKey !== 'GET /health') {
     if (apiKeys.length === 0 && !managedIdentityStore) {
       throw new ServiceUnavailableError('Server not configured yet. Set SANDBOX_API_KEYS or SANDBOX_API_KEYS_JSON and redeploy.');
     }
 
+    const client = clientKey(request, trustProxy);
+    const throttle = rateLimiter.check(client);
+    if (throttle.throttled) {
+      telemetry.recordRestRequest(429);
+      response.setHeader('Retry-After', String(throttle.retryAfterSeconds));
+      logger({ level: 'warn', event: 'rest.rate_limited', transport: 'rest', requestId, route: routeKey, statusCode: 429, outcome: 'rate_limited', durationMs: Date.now() - started });
+      sendJson(response, 429, { error: 'Too many failed authentication attempts. Retry later.' });
+      return;
+    }
+
     const auth = await authenticateSandboxRequest(request.headers.authorization, apiKeys, managedIdentityStore);
     if (!auth.ok) {
+      if (auth.status === 401) rateLimiter.recordFailure(client);
       telemetry.recordRestAuthFailure();
       response.setHeader('WWW-Authenticate', 'Bearer');
       logger({ level: 'warn', event: 'rest.auth_failed', transport: 'rest', requestId, route: routeKey, statusCode: auth.status, outcome: 'unauthorized', durationMs: Date.now() - started, error: auth.error });
@@ -166,8 +241,8 @@ async function handleRequest(
     context = { tenantId: auth.apiKey.name, sandboxName: 'default', capabilities: auth.apiKey.capabilities };
   }
 
-  const body = method === 'GET' ? Object.fromEntries(url.searchParams.entries()) : await readJsonBody(request);
-  if (routeKey !== 'GET /health' && routeKey !== 'GET /metrics') {
+  const body = method === 'GET' ? Object.fromEntries(url.searchParams.entries()) : await readJsonBody(request, { maxBytes: maxBodyBytes });
+  if (routeKey !== 'GET /health') {
     context = { ...context, sandboxName: resolveSandboxName(method, url, body) };
   }
 
@@ -175,25 +250,6 @@ async function handleRequest(
   telemetry.recordRestRequest(200);
   logger({ level: 'info', event: 'rest.request_completed', transport: 'rest', requestId, route: routeKey, tenantId: context.tenantId !== 'default' || routeKey.startsWith('POST /sandbox') || routeKey === 'GET /sandbox/status' ? context.tenantId : undefined, sandboxName: context.sandboxName, statusCode: 200, outcome: 'success', durationMs: Date.now() - started });
   sendJson(response, 200, result);
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-
-  for await (const chunk of request) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-
-  if (chunks.length === 0) return undefined;
-
-  const text = Buffer.concat(chunks).toString('utf8').trim();
-  if (!text) return undefined;
-
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new BadRequestError('Request body must be valid JSON');
-  }
 }
 
 function resolveSandboxName(method: string, url: URL, body: any): string {

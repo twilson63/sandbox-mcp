@@ -79,7 +79,7 @@ async function startServer() {
   };
 }
 
-test('health and metrics endpoints are public', async (t) => {
+test('health endpoint is public; metrics requires the management bearer', async (t) => {
   const { server, baseUrl } = await startServer();
   t.after(() => server.close());
 
@@ -93,11 +93,30 @@ test('health and metrics endpoints are public', async (t) => {
     backend: null,
   });
 
+  // No management key configured on this server: metrics is unavailable.
   const metrics = await fetch(`${baseUrl}/metrics`);
+  assert.equal(metrics.status, 503);
+});
+
+test('metrics returns the snapshot for the management bearer only', async (t) => {
+  const server = createHttpServer({
+    operations: createOperations(),
+    apiKeys: [{ name: 'test-client', key: 'secret', scopes: ['read', 'write', 'exec'] }],
+    managementKey: 'mgmt-secret',
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const unauthenticated = await fetch(`${baseUrl}/metrics`);
+  assert.equal(unauthenticated.status, 401);
+
+  const metrics = await fetch(`${baseUrl}/metrics`, { headers: { Authorization: 'Bearer mgmt-secret' } });
   assert.equal(metrics.status, 200);
   assert.deepEqual(await metrics.json(), {
-    rest: { requests: 1, errors: 0, authFailures: 0 },
-    management: { requests: 0, mutations: 0, authFailures: 0 },
+    rest: { requests: 0, errors: 0, authFailures: 0 },
+    // the unauthenticated probe above is itself a counted management failure
+    management: { requests: 0, mutations: 0, authFailures: 1 },
     mcp: { sessionsStarted: 0, sessionsClosed: 0, toolCalls: 0, toolErrors: 0, authFailures: 0 },
   });
 });
