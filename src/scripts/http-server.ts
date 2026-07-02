@@ -9,7 +9,7 @@ import { importLegacyFilesToLmdb } from '../sandbox/lmdbMigrate.js';
 import { importLegacyFilesToPostgres, importLmdbToPostgres } from '../sandbox/pgMigrate.js';
 import { LmdbSandboxStateStore } from '../sandbox/lmdbStateStore.js';
 import { PgSandboxStateStore } from '../sandbox/pgStateStore.js';
-import { createPgHealthProbe, getSharedPgPool, PgAuditEventStore } from '../pg/index.js';
+import { closeSharedPgPool, createPgHealthProbe, getSharedPgPool, PgAuditEventStore } from '../pg/index.js';
 import { loadApiKeys } from '../server/auth.js';
 import { createHttpServer } from '../server/httpServer.js';
 import { createSandboxOperations } from '../server/operations.js';
@@ -27,6 +27,7 @@ const managedIdentityStore = createManagedIdentityStore(env);
 const telemetry = new InMemoryTelemetry();
 const port = Number(env.PORT ?? 3000);
 const host = env.HOST ?? '0.0.0.0';
+const SHUTDOWN_DEADLINE_MS = 10_000;
 
 async function maybeMigrateToLmdb() {
   if (env.STATE_BACKEND?.trim() !== 'lmdb') return;
@@ -161,6 +162,30 @@ async function main() {
   server.listen(port, host, () => {
     console.log(`sandbox-mcp HTTP server listening on http://${host}:${port}`);
   });
+
+  // Render (and any container platform) sends SIGTERM on deploy/restart:
+  // stop accepting, let in-flight requests finish, drain the pg pool, then
+  // exit 0. A hard deadline guarantees the process never hangs on a stuck
+  // connection or long-lived MCP stream.
+  let shuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    defaultLogger({ level: 'info', event: 'server.shutdown', signal });
+    const deadline = setTimeout(() => {
+      defaultLogger({ level: 'warn', event: 'server.shutdown_deadline_exceeded', signal });
+      process.exit(1);
+    }, SHUTDOWN_DEADLINE_MS);
+    deadline.unref();
+    server.closeIdleConnections();
+    server.close(() => {
+      void closeSharedPgPool()
+        .catch(() => undefined)
+        .finally(() => process.exit(0));
+    });
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 main().catch((error) => {

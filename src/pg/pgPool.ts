@@ -9,6 +9,10 @@ export type PgPoolOptions = {
   env?: Record<string, string | undefined>;
   /** Max pool size forwarded to `pg.Pool`. */
   max?: number;
+  /** Called on idle-client pool errors; defaults to a structured console log. */
+  onIdleError?: (error: Error) => void;
+  /** Visible for tests: substitute the `pg.Pool` construction. */
+  poolFactory?: (config: PoolConfig) => Pool;
 };
 
 /**
@@ -29,12 +33,13 @@ export type PgPoolOptions = {
  */
 export function resolvePgPoolConfig(options: PgPoolOptions = {}): PoolConfig {
   const env = options.env ?? process.env;
+  const timeouts = resolveTimeouts(env);
   if (options.connectionString?.trim()) {
-    return { connectionString: options.connectionString, max: options.max, ssl: resolveSsl(options.connectionString, env) };
+    return { connectionString: options.connectionString, max: options.max, ssl: resolveSsl(options.connectionString, env), ...timeouts };
   }
   const databaseUrl = env.DATABASE_URL?.trim();
   if (databaseUrl) {
-    return { connectionString: databaseUrl, max: options.max, ssl: resolveSsl(databaseUrl, env) };
+    return { connectionString: databaseUrl, max: options.max, ssl: resolveSsl(databaseUrl, env), ...timeouts };
   }
   return {
     host: env.PGHOST,
@@ -44,7 +49,26 @@ export function resolvePgPoolConfig(options: PgPoolOptions = {}): PoolConfig {
     database: env.PGDATABASE,
     max: options.max,
     ssl: resolveSsl('', env),
+    ...timeouts,
   };
+}
+
+/**
+ * Bound how long we wait for a connection, keep idle clients, and let a single
+ * statement run. Without these a hung query pins a pooled connection forever
+ * and, at pool exhaustion, every request blocks.
+ */
+function resolveTimeouts(env: Record<string, string | undefined>): Pick<PoolConfig, 'connectionTimeoutMillis' | 'idleTimeoutMillis' | 'statement_timeout'> {
+  return {
+    connectionTimeoutMillis: parsePositiveInt(env.PG_CONNECT_TIMEOUT_MS, 10_000),
+    idleTimeoutMillis: parsePositiveInt(env.PG_IDLE_TIMEOUT_MS, 30_000),
+    statement_timeout: parsePositiveInt(env.PG_STATEMENT_TIMEOUT_MS, 30_000),
+  };
+}
+
+function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  const value = raw?.trim() ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
 /**
@@ -83,7 +107,14 @@ function resolveSsl(connectionString: string, env: Record<string, string | undef
  * stays driver-agnostic and testable against pglite.
  */
 export function createPgPoolFromEnv(options: PgPoolOptions = {}): PgPool {
-  const pool = new Pool(resolvePgPoolConfig(options));
+  const pool = (options.poolFactory ?? ((config) => new Pool(config)))(resolvePgPoolConfig(options));
+  // An idle client emitting 'error' with no listener crashes the process;
+  // backend restarts and dropped connections must be survivable.
+  const onIdleError =
+    options.onIdleError ??
+    ((error: Error) =>
+      console.error(JSON.stringify({ level: 'error', event: 'pg.pool_idle_error', error: error.message })));
+  pool.on('error', onIdleError);
   return {
     query: <T extends Record<string, unknown> = Record<string, unknown>>(
       text: string,

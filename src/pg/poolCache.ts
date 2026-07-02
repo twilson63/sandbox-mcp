@@ -20,6 +20,13 @@ export function getSharedPgPool(env: Record<string, string | undefined> = proces
   return pool;
 }
 
+/** Drain and close every cached pool; used by graceful shutdown. */
+export async function closeSharedPgPool(): Promise<void> {
+  const pools = [...poolCache.values()];
+  poolCache.clear();
+  await Promise.all(pools.map((pool) => pool.close().catch(() => undefined)));
+}
+
 /** Visible for tests: drop the cached pool for a given env. */
 export function resetSharedPgPoolCache(): void {
   for (const pool of poolCache.values()) {
