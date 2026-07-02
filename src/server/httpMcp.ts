@@ -9,6 +9,7 @@ import { authenticateSandboxRequest, type ApiKeyRecord } from './auth.js';
 import { createMcpServer } from './mcpServer.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
+import { BadRequestError, DEFAULT_MAX_BODY_BYTES, PayloadTooLargeError, readJsonBody, resolveMaxBodyBytes } from './validation.js';
 
 type SessionEntry = {
   transport: StreamableHTTPServerTransport;
@@ -85,7 +86,18 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
       return;
     }
 
-    const body = await readJsonBody(request);
+    let body: unknown;
+    try {
+      body = await readJsonBody(request, { maxBytes: resolveMaxBodyBytes(process.env.SANDBOX_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES) });
+    } catch (error) {
+      if (error instanceof BadRequestError || error instanceof PayloadTooLargeError) {
+        const statusCode = error instanceof PayloadTooLargeError ? 413 : 400;
+        sendJson(response, statusCode, { error: error.message });
+        logger({ level: 'warn', event: 'mcp.request_completed', transport: 'mcp', requestId, statusCode, outcome: 'error', durationMs: Date.now() - started, error: error.message });
+        return;
+      }
+      throw error;
+    }
 
     if (sessionId) {
       const existing = sessions.get(sessionId);
@@ -197,21 +209,6 @@ function stableJson(value: unknown): string {
       .join(',')}}`;
   }
   return JSON.stringify(value);
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-
-  for await (const chunk of request) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-
-  if (chunks.length === 0) return undefined;
-
-  const text = Buffer.concat(chunks).toString('utf8').trim();
-  if (!text) return undefined;
-
-  return JSON.parse(text);
 }
 
 function readHeader(request: IncomingMessage, name: string): string | undefined {

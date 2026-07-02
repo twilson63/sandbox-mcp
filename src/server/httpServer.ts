@@ -9,7 +9,21 @@ import { createMcpHttpHandler } from './httpMcp.js';
 import { createManagementApiHandler, type AuditEvent } from './managementApi.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
-import { BadRequestError, optionalEncoding, optionalPositiveInt, optionalString, requireFilePushArray, requireString, requireStringArray } from './validation.js';
+import {
+  BadRequestError,
+  DEFAULT_MAX_BODY_BYTES,
+  MAX_COMMAND_LENGTH,
+  MAX_PATH_LENGTH,
+  PayloadTooLargeError,
+  optionalEncoding,
+  optionalPositiveInt,
+  optionalString,
+  readJsonBody,
+  requireFilePushArray,
+  requireString,
+  requireStringArray,
+  resolveMaxBodyBytes,
+} from './validation.js';
 
 export type HttpServerOptions = {
   operations: SandboxOperations;
@@ -43,6 +57,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
   const telemetry = options.telemetry ?? new InMemoryTelemetry();
   const logger = options.logger ?? defaultLogger;
   const isConfigured = apiKeys.length > 0 || !!options.managedIdentityStore;
+  const maxBodyBytes = resolveMaxBodyBytes(process.env.SANDBOX_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES);
   const mcpHandler = createMcpHttpHandler({ operations, apiKeys, managedIdentityStore: options.managedIdentityStore, telemetry, logger });
   const managementHandler = createManagementApiHandler({
     managementKey: options.adminToken?.trim() ? options.adminToken : options.managementKey,
@@ -59,19 +74,19 @@ export function createHttpServer(options: HttpServerOptions): Server {
     'GET /sandbox/snapshots': { scopes: ['read'], handler: async (_body, context) => await operations.listSnapshots(context) },
     'GET /sandbox/checkpoints': { scopes: ['read'], handler: async (body, context) => await operations.listCheckpoints({ sandbox: optionalString(body, 'sandbox') }, context) },
     'POST /sandbox/start': { scopes: ['write'], handler: async (body, context) => await operations.start({ snapshot: optionalString(body, 'snapshot') }, context) },
-    'POST /sandbox/checkpoints': { scopes: ['write'], handler: async (body, context) => await operations.createCheckpoint({ sandbox: optionalString(body, 'sandbox'), name: optionalString(body, 'name'), description: optionalString(body, 'description'), timeoutSeconds: optionalPositiveInt(body, 'timeoutSeconds') }, context) },
-    'POST /sandbox/resume': { scopes: ['write'], handler: async (body, context) => await operations.resumeCheckpoint({ checkpointId: requireString(body, 'checkpointId'), sandbox: requireString(body, 'sandbox') }, context) },
+    'POST /sandbox/checkpoints': { scopes: ['write'], handler: async (body, context) => await operations.createCheckpoint({ sandbox: optionalString(body, 'sandbox'), name: optionalString(body, 'name'), description: optionalString(body, 'description', MAX_PATH_LENGTH), timeoutSeconds: optionalPositiveInt(body, 'timeoutSeconds') }, context) },
+    'POST /sandbox/resume': { scopes: ['write'], handler: async (body, context) => await operations.resumeCheckpoint({ checkpointId: requireString(body, 'checkpointId', 256), sandbox: requireString(body, 'sandbox', 256) }, context) },
     'POST /sandbox/reset': { scopes: ['write'], handler: async (_body, context) => await operations.reset(context) },
     'POST /sandbox/destroy': { scopes: ['write'], handler: async (_body, context) => await operations.destroy(context) },
     'POST /sandbox/archive': { scopes: ['write'], handler: async (_body, context) => await operations.archive(context) },
     'POST /sandbox/list-files': { scopes: ['read'], handler: async (body, context) => await operations.listFiles(body ?? {}, context) },
-    'POST /sandbox/read-file': { scopes: ['read'], handler: async (body, context) => await operations.readFile({ path: requireString(body, 'path') }, context) },
+    'POST /sandbox/read-file': { scopes: ['read'], handler: async (body, context) => await operations.readFile({ path: requireString(body, 'path', MAX_PATH_LENGTH) }, context) },
     'POST /sandbox/write-file': {
       scopes: ['write'],
       handler: async (body, context) =>
         await operations.writeFile(
           {
-            path: requireString(body, 'path'),
+            path: requireString(body, 'path', MAX_PATH_LENGTH),
             content: requireString(body, 'content'),
           },
           context,
@@ -87,7 +102,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
     },
     'POST /sandbox/run-command': {
       scopes: ['exec'],
-      handler: async (body, context) => await operations.runCommand({ command: requireString(body, 'command') }, context),
+      handler: async (body, context) => await operations.runCommand({ command: requireString(body, 'command', MAX_COMMAND_LENGTH) }, context),
     },
     'POST /sandbox/run-app': { scopes: ['exec'], handler: async (_body, context) => await operations.runApp(context) },
     'POST /sandbox/preview': {
@@ -108,10 +123,10 @@ export function createHttpServer(options: HttpServerOptions): Server {
         if (await managementHandler(request, response)) return;
       }
 
-      await handleRequest(request, response, routes, apiKeys, options.managedIdentityStore, telemetry, logger);
+      await handleRequest(request, response, routes, apiKeys, options.managedIdentityStore, telemetry, logger, maxBodyBytes);
     } catch (error) {
       const requestId = readHeader(request, 'x-request-id') ?? randomUUID();
-      const statusCode = error instanceof BadRequestError ? 400 : error instanceof ForbiddenError ? 403 : error instanceof ServiceUnavailableError ? 503 : 500;
+      const statusCode = error instanceof BadRequestError ? 400 : error instanceof ForbiddenError ? 403 : error instanceof PayloadTooLargeError ? 413 : error instanceof ServiceUnavailableError ? 503 : 500;
       telemetry.recordRestRequest(statusCode);
       logger({ level: statusCode >= 500 ? 'error' : 'warn', event: 'rest.request_completed', transport: 'rest', requestId, route: `${request.method ?? 'GET'} ${url.pathname}`, statusCode, outcome: statusCode === 403 ? 'forbidden' : 'error', error: error instanceof Error ? error.message : 'Internal server error' });
       sendJson(response, statusCode, {
@@ -129,6 +144,7 @@ async function handleRequest(
   managedIdentityStore: ManagedIdentityStore | undefined,
   telemetry: InMemoryTelemetry,
   logger: (event: LogEvent) => void,
+  maxBodyBytes: number,
 ) {
   const started = Date.now();
   const requestId = readHeader(request, 'x-request-id') ?? randomUUID();
@@ -166,7 +182,7 @@ async function handleRequest(
     context = { tenantId: auth.apiKey.name, sandboxName: 'default', capabilities: auth.apiKey.capabilities };
   }
 
-  const body = method === 'GET' ? Object.fromEntries(url.searchParams.entries()) : await readJsonBody(request);
+  const body = method === 'GET' ? Object.fromEntries(url.searchParams.entries()) : await readJsonBody(request, { maxBytes: maxBodyBytes });
   if (routeKey !== 'GET /health' && routeKey !== 'GET /metrics') {
     context = { ...context, sandboxName: resolveSandboxName(method, url, body) };
   }
@@ -175,25 +191,6 @@ async function handleRequest(
   telemetry.recordRestRequest(200);
   logger({ level: 'info', event: 'rest.request_completed', transport: 'rest', requestId, route: routeKey, tenantId: context.tenantId !== 'default' || routeKey.startsWith('POST /sandbox') || routeKey === 'GET /sandbox/status' ? context.tenantId : undefined, sandboxName: context.sandboxName, statusCode: 200, outcome: 'success', durationMs: Date.now() - started });
   sendJson(response, 200, result);
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-
-  for await (const chunk of request) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-
-  if (chunks.length === 0) return undefined;
-
-  const text = Buffer.concat(chunks).toString('utf8').trim();
-  if (!text) return undefined;
-
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new BadRequestError('Request body must be valid JSON');
-  }
 }
 
 function resolveSandboxName(method: string, url: URL, body: any): string {

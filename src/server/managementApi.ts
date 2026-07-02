@@ -5,7 +5,7 @@ import type { ManagedIdentityStore } from '../management/storage.js';
 import { capabilitySchema, jwtPublicKeySchema, type JwtKeyRecord, type ManagedAccount, type UpdateManagedAccountInput } from '../management/types.js';
 import { authenticateManagementKey } from './auth.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
-import { BadRequestError } from './validation.js';
+import { BadRequestError, DEFAULT_MANAGEMENT_MAX_BODY_BYTES, MAX_NAME_LENGTH, PayloadTooLargeError, readJsonBody, resolveMaxBodyBytes } from './validation.js';
 
 export type AuditEvent = {
   requestId: string;
@@ -66,7 +66,10 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
     };
 
     try {
-      const body = request.method === 'GET' || request.method === 'DELETE' ? undefined : await readJsonBody(request);
+      const body =
+        request.method === 'GET' || request.method === 'DELETE'
+          ? undefined
+          : await readJsonBody(request, { maxBytes: resolveMaxBodyBytes(process.env.MANAGEMENT_MAX_BODY_BYTES, DEFAULT_MANAGEMENT_MAX_BODY_BYTES) });
       const method = request.method ?? 'GET';
       const path = url.pathname;
 
@@ -301,31 +304,19 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
 
       return finish(404, { error: 'Not found' }, { error: 'Not found' });
     } catch (error) {
-      const statusCode = error instanceof BadRequestError ? 400 : 500;
+      const statusCode = error instanceof BadRequestError ? 400 : error instanceof PayloadTooLargeError ? 413 : 500;
       const message = error instanceof Error ? error.message : 'Internal server error';
       return finish(statusCode, { error: message }, { error: message });
     }
   };
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of request) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  if (chunks.length === 0) return undefined;
-  const text = Buffer.concat(chunks).toString('utf8').trim();
-  if (!text) return undefined;
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new BadRequestError('Request body must be valid JSON');
-  }
-}
-
 function requireString(body: any, key: string): string {
   if (!body || typeof body !== 'object' || typeof body[key] !== 'string' || !body[key].trim()) {
     throw new BadRequestError(`Request body must include a non-empty string ${key}`);
+  }
+  if (body[key].length > MAX_NAME_LENGTH) {
+    throw new BadRequestError(`Request body field ${key} exceeds the ${MAX_NAME_LENGTH}-character limit`);
   }
   return body[key];
 }
