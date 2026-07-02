@@ -115,7 +115,8 @@ test('metrics returns the snapshot for the management bearer only', async (t) =>
   assert.equal(metrics.status, 200);
   assert.deepEqual(await metrics.json(), {
     rest: { requests: 0, errors: 0, authFailures: 0 },
-    management: { requests: 0, mutations: 0, authFailures: 0 },
+    // the unauthenticated probe above is itself a counted management failure
+    management: { requests: 0, mutations: 0, authFailures: 1 },
     mcp: { sessionsStarted: 0, sessionsClosed: 0, toolCalls: 0, toolErrors: 0, authFailures: 0 },
   });
 });

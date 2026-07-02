@@ -203,7 +203,9 @@ API keys, and hand off credentials from a one-time screen (secret + ready-made
   until the window expires. The limiter is per-replica and in-memory. Client
   IP is the socket address; set `TRUST_PROXY=true` behind a load balancer to
   use the rightmost `X-Forwarded-For` hop instead (never enabled by default —
-  leftmost hops are client-supplied and spoofable).
+  leftmost hops are client-supplied and spoofable). Only set `TRUST_PROXY=true`
+  when a proxy actually fronts the service: with direct client connections it
+  lets callers mint arbitrary rate-limit buckets via a forged header.
 - **Graceful shutdown.** SIGTERM/SIGINT stops accepting, drains in-flight
   requests, closes the Postgres pool, and exits 0 (10 s hard deadline), so
   deploys don't drop work.

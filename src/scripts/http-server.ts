@@ -173,8 +173,14 @@ async function main() {
     shuttingDown = true;
     defaultLogger({ level: 'info', event: 'server.shutdown', signal });
     const deadline = setTimeout(() => {
+      // Long-lived MCP/SSE streams are not closed by closeIdleConnections();
+      // force-close them at the deadline. This is still an orderly shutdown,
+      // not a crash, so exit 0.
       defaultLogger({ level: 'warn', event: 'server.shutdown_deadline_exceeded', signal });
-      process.exit(1);
+      server.closeAllConnections();
+      void closeSharedPgPool()
+        .catch(() => undefined)
+        .finally(() => process.exit(0));
     }, SHUTDOWN_DEADLINE_MS);
     deadline.unref();
     server.closeIdleConnections();

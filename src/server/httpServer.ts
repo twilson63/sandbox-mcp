@@ -99,7 +99,9 @@ export function createHttpServer(options: HttpServerOptions): Server {
         await operations.writeFile(
           {
             path: requireString(body, 'path', MAX_PATH_LENGTH),
-            content: requireString(body, 'content'),
+            // content is bounded by the (env-overridable) body cap, not the
+            // compile-time default.
+            content: requireString(body, 'content', maxBodyBytes),
           },
           context,
         ),
@@ -134,8 +136,20 @@ export function createHttpServer(options: HttpServerOptions): Server {
       if (url.pathname === '/metrics') {
         // Telemetry (auth-failure counts, route stats) is operator data:
         // require the management bearer rather than exposing it publicly.
+        // Guess attempts here count against the same throttle as
+        // /management/* — otherwise this endpoint is an unthrottled oracle
+        // for the root credential.
+        const client = clientKey(request, trustProxy);
+        const throttle = rateLimiter.check(client);
+        if (throttle.throttled) {
+          response.setHeader('Retry-After', String(throttle.retryAfterSeconds));
+          sendJson(response, 429, { error: 'Too many failed authentication attempts. Retry later.' });
+          return;
+        }
         const auth = authenticateManagementKey(request.headers.authorization, managementKey);
         if (!auth.ok) {
+          if (auth.status === 401) rateLimiter.recordFailure(client);
+          telemetry.recordManagementAuthFailure();
           response.setHeader('WWW-Authenticate', 'Bearer');
           sendJson(response, auth.status, { error: auth.error });
           return;

@@ -338,8 +338,12 @@ function requireString(body: any, key: string): string {
 
 function optionalStringArray(value: unknown): string[] | undefined {
   if (value == null) return undefined;
-  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || !entry.trim())) {
-    throw new BadRequestError('Request body field scopes must be an array of non-empty strings');
+  if (
+    !Array.isArray(value) ||
+    value.length > 16 ||
+    value.some((entry) => typeof entry !== 'string' || !entry.trim() || entry.length > 64)
+  ) {
+    throw new BadRequestError('Request body field scopes must be an array of at most 16 short non-empty strings');
   }
   return value;
 }

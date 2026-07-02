@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createHttpServer } from '../dist/server/httpServer.js';
+import { createAuthFailureRateLimiter } from '../dist/server/rateLimit.js';
 
 const MGMT = 'metrics-mgmt-secret';
 
@@ -44,6 +45,27 @@ test('GET /metrics returns the telemetry snapshot for the management bearer', as
     const body = await response.json();
     assert.ok(body && typeof body === 'object');
   } finally {
+    server.close();
+  }
+});
+
+test('GET /metrics guesses count against the shared auth-failure throttle', async () => {
+  const limiter = createAuthFailureRateLimiter({ maxFailures: 2, windowMs: 60_000 });
+  const { server, port } = await startServer({ rateLimiter: limiter });
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const response = await fetch(`http://127.0.0.1:${port}/metrics`, { headers: { Authorization: 'Bearer guess' } });
+      assert.equal(response.status, 401);
+    }
+    const throttled = await fetch(`http://127.0.0.1:${port}/metrics`, { headers: { Authorization: 'Bearer guess' } });
+    assert.equal(throttled.status, 429);
+    assert.ok(Number(throttled.headers.get('retry-after')) >= 1);
+
+    // The same bucket throttles /management/* — one shared budget per client.
+    const management = await fetch(`http://127.0.0.1:${port}/management/accounts`, { headers: { Authorization: 'Bearer guess' } });
+    assert.equal(management.status, 429);
+  } finally {
+    server.closeAllConnections();
     server.close();
   }
 });

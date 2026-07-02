@@ -69,7 +69,36 @@ shutdown, rate limiting, metrics auth, admin panel contract.)
 would reformat the repo and bury the security diffs / destroy `git blame`.
 Adopt in a standalone commit if wanted.
 
-## 8. `/metrics` scraper token
+## 8. MCP session TTL vs long-lived streams
+
+**Evidence:** `src/server/httpMcp.ts` touches `lastSeenAt` only at request
+receipt. A tool call or SSE stream open longer than the TTL (30 min) can be
+closed mid-flight by the sweep.
+
+**Blocking decision:** touch-on-activity (needs transport-level hooks) vs
+skip-sessions-with-open-streams vs "30 min is fine, raise MCP_SESSION_TTL_MS
+per deploy". Raise the TTL if long-running tools become common.
+
+## 9. Wizard orphan account on partial failure
+
+**Evidence:** the admin panel's new-client wizard does create-account then
+create-key as two calls (`src/server/adminUi/app.js`); if the key call fails,
+the account exists with no credential and a re-submit hits the duplicate-slug
+error. (`POST /admin/clients` has server-side rollback, but it is JWT-first.)
+
+**Blocking decision:** add a secret-key variant of the atomic
+`/admin/clients` endpoint, or teach the wizard to resume onto the existing
+account. Recovery today: open the account and issue the key from detail view.
+
+## 10. Rate-limiter tradeoffs (documented, not bugs)
+
+Fixed windows allow ~2× the failure budget across a window boundary, and a
+flood of ~10k distinct client keys can evict a throttled entry
+(`src/server/rateLimit.ts` eviction). Both are accepted for an in-memory,
+dependency-free limiter; a sliding window or shared store is the upgrade path
+if brute-force pressure ever becomes real.
+
+## 11. `/metrics` scraper token
 
 `GET /metrics` now requires the management bearer. If an external scraper
 (Prometheus-style) ever needs it, add a dedicated read-only `METRICS_TOKEN`
