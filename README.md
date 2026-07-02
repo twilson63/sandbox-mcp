@@ -75,12 +75,14 @@ Full input/output schemas: see [API_REFERENCE.md](./API_REFERENCE.md).
 
 ### HTTP endpoints
 
-All endpoints require `Authorization: Bearer <api_key>` (except `/health`).
+All endpoints require `Authorization: Bearer <api_key>` except `/health`
+(public) and `GET /metrics` (management bearer, not tenant keys).
 
 | Method | Path | Scope | Description |
 |---|---|---|---|
 | `GET` | `/health` | — | Health check, no auth required |
-| `GET` | `/sandbox/status` | — | Current sandbox status |
+| `GET` | `/metrics` | management | Telemetry snapshot (requires `ADMIN_TOKEN`/`SANDBOX_MANAGEMENT_KEY`) |
+| `GET` | `/sandbox/status` | `read` | Current sandbox status |
 | `POST` | `/sandbox/start` | `write` | Start or reuse a sandbox |
 | `POST` | `/sandbox/reset` | `write` | Clear cached sandbox state |
 | `POST` | `/sandbox/destroy` | `write` | Delete the Daytona workspace |
@@ -88,15 +90,16 @@ All endpoints require `Authorization: Bearer <api_key>` (except `/health`).
 | `POST` | `/sandbox/checkpoints` | `write` | Create a checkpoint |
 | `GET` | `/sandbox/checkpoints` | `read` | List checkpoints |
 | `POST` | `/sandbox/resume` | `write` | Resume a checkpoint into a new sandbox |
-| `POST` | `/sandbox/list-files` | — | List files |
-| `POST` | `/sandbox/read-file` | — | Read a file |
+| `POST` | `/sandbox/list-files` | `read` | List files |
+| `POST` | `/sandbox/read-file` | `read` | Read a file |
 | `POST` | `/sandbox/write-file` | `write` | Write a file |
-| `POST` | `/sandbox/pull-files` | — | Pull multiple files |
+| `POST` | `/sandbox/pull-files` | `read` | Pull multiple files |
 | `POST` | `/sandbox/push-files` | `write` | Push multiple files |
 | `POST` | `/sandbox/run-command` | `exec` | Run a shell command |
 | `POST` | `/sandbox/run-app` | `exec` | Start app, return preview URL |
-| `POST` | `/sandbox/preview` | — | Get preview URL for a port |
+| `POST` | `/sandbox/preview` | `read` | Get preview URL for a port |
 | `GET` | `/sandbox/snapshots` | `read` | List curated base snapshots |
+| `GET` | `/admin/ui` | — | Admin panel (static; all its data calls require the management bearer) |
 
 Full request/response examples: see [API_REFERENCE.md](./API_REFERENCE.md).
 
@@ -166,6 +169,52 @@ SANDBOX_API_KEYS_JSON=[{"name":"scout-client","key":"replace-me","scopes":["read
 Structured JSON is preferred for production — stable key names become tenant
 identities.
 
+### Admin panel
+
+With a management key configured (`ADMIN_TOKEN`, or `SANDBOX_MANAGEMENT_KEY`
+as fallback), a zero-build control-plane UI is served at **`/admin/ui`**.
+Unlock it with the management key, then create tenant accounts, issue managed
+API keys, and hand off credentials from a one-time screen (secret + ready-made
+`curl` + MCP client config). Notes:
+
+- The key is held in tab memory; "Remember for this tab" opts into
+  `sessionStorage` (never `localStorage`, never URLs). It is `sessionStorage`
+  by choice — tab-scoped and cleared on close — but any XSS in this origin
+  could read it; the panel ships a `default-src 'none'` CSP and builds all DOM
+  from text to keep that surface closed.
+- Issued secrets are shown exactly once; the server stores only a scrypt hash.
+- The static assets themselves are public (they contain no secrets or data);
+  every data call goes to `/management/*`, which enforces the bearer. The
+  panel 404s when no management key is configured.
+
+### Production behavior
+
+- **Config precedence.** Real environment variables always win over `.env`;
+  only `./.env` in the working directory is read (parent directories are not
+  searched).
+- **Request limits.** JSON bodies are capped: 10 MiB on the data plane and
+  `/mcp` (`SANDBOX_MAX_BODY_BYTES`), 256 KiB on the management API
+  (`MANAGEMENT_MAX_BODY_BYTES`); oversized requests get `413`. Field bounds:
+  paths ≤ 4096 chars, names ≤ 256, commands ≤ 64 KiB, ≤ 200 paths per pull,
+  ≤ 100 files per push.
+- **Auth rate limiting.** After 10 failed authentications per minute
+  (`RATE_LIMIT_AUTH_FAILURES` / `RATE_LIMIT_WINDOW_MS`), a client IP gets
+  `429` + `Retry-After` on all further auth attempts — including valid keys —
+  until the window expires. The limiter is per-replica and in-memory. Client
+  IP is the socket address; set `TRUST_PROXY=true` behind a load balancer to
+  use the rightmost `X-Forwarded-For` hop instead (never enabled by default —
+  leftmost hops are client-supplied and spoofable).
+- **Graceful shutdown.** SIGTERM/SIGINT stops accepting, drains in-flight
+  requests, closes the Postgres pool, and exits 0 (10 s hard deadline), so
+  deploys don't drop work.
+- **MCP sessions** expire after 30 minutes idle (`MCP_SESSION_TTL_MS`).
+  Sessions are per-replica; multi-replica MCP needs sticky routing.
+- **Postgres SSL.** `PGSSL=true` / `PGSSLMODE=require` accept the server cert
+  without verification (the out-of-the-box Render setup). Use
+  `PGSSLMODE=verify-full` for real certificate verification. Pool timeouts:
+  `PG_CONNECT_TIMEOUT_MS` (10 s), `PG_IDLE_TIMEOUT_MS` (30 s),
+  `PG_STATEMENT_TIMEOUT_MS` (30 s).
+
 ### Reference docs
 
 - [API_REFERENCE.md](./API_REFERENCE.md) — full request/response examples for all endpoints and tools.
@@ -177,6 +226,9 @@ identities.
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `3000` | HTTP server port |
+| `HOST` | `0.0.0.0` | HTTP bind address |
+| `ADMIN_TOKEN` | — | Control-plane bearer (management API, `/metrics`, admin panel) |
+| `SANDBOX_MANAGEMENT_KEY` | — | Fallback control-plane bearer when `ADMIN_TOKEN` is unset |
 | `SANDBOX_ALLOWED_SNAPSHOTS` | — | Comma-separated allowlist of Daytona base snapshots |
 | `SANDBOX_DEFAULT_SNAPSHOT` | — | Must be in `SANDBOX_ALLOWED_SNAPSHOTS` |
 | `SANDBOX_MAX_CHECKPOINTS_PER_TENANT` | `10` | Cap on non-deleted checkpoints per tenant |
@@ -184,6 +236,15 @@ identities.
 | `SANDBOX_STATE_DIR` | — | Persistence directory for tenant sandbox IDs |
 | `STATE_BACKEND` | `file` | State backend: `file`, `lmdb`, or `postgres` |
 | `DATABASE_URL` | — | Postgres connection string (used when `STATE_BACKEND=postgres`) |
+| `SANDBOX_MAX_BODY_BYTES` | `10485760` | Request-body cap for data plane and `/mcp` |
+| `MANAGEMENT_MAX_BODY_BYTES` | `262144` | Request-body cap for the management API |
+| `RATE_LIMIT_AUTH_FAILURES` | `10` | Failed auths per window before `429` |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Rate-limit window |
+| `TRUST_PROXY` | `false` | Use rightmost `X-Forwarded-For` hop as client IP |
+| `MCP_SESSION_TTL_MS` | `1800000` | Idle MCP session eviction |
+| `PG_CONNECT_TIMEOUT_MS` | `10000` | Postgres connection acquisition timeout |
+| `PG_IDLE_TIMEOUT_MS` | `30000` | Postgres idle client timeout |
+| `PG_STATEMENT_TIMEOUT_MS` | `30000` | Postgres per-statement timeout |
 
 ---
 
