@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PRD — Production Hardening + Admin Panel (sandbox-mcp)</title>
+<style>
+  :root { --bg:#0f1419; --panel:#161d24; --ink:#d8e1e8; --dim:#8a99a6; --accent:#4cc38a; --warn:#e5a53a; --bad:#e5654a; --line:#2a3540; }
+  body { background:var(--bg); color:var(--ink); font:15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width:960px; margin:2rem auto; padding:0 1.25rem; }
+  h1 { font-size:1.5rem; border-bottom:2px solid var(--accent); padding-bottom:.4rem; }
+  h2 { font-size:1.15rem; color:var(--accent); margin-top:2.2rem; }
+  h3 { font-size:1rem; margin-top:1.6rem; }
+  code, pre { font-family:ui-monospace, "SF Mono", Menlo, monospace; font-size:.86em; background:var(--panel); border-radius:4px; }
+  code { padding:.1em .35em; }
+  pre { padding:.8rem 1rem; overflow-x:auto; border:1px solid var(--line); }
+  table { border-collapse:collapse; width:100%; margin:.8rem 0; font-size:.92em; }
+  th, td { border:1px solid var(--line); padding:.45rem .6rem; text-align:left; vertical-align:top; }
+  th { background:var(--panel); }
+  .chip { display:inline-block; padding:.05em .55em; border-radius:999px; font-size:.78em; font-weight:600; }
+  .chip.crit { background:#3a1610; color:#ff8a70; }
+  .chip.high { background:#3a2a10; color:#ffc670; }
+  .chip.med  { background:#10283a; color:#70bfff; }
+  .chip.low  { background:#1c2a22; color:#8fd8b0; }
+  .chip.defer{ background:#262230; color:#b9a8e8; }
+  .step { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:1rem 1.2rem; margin:1rem 0; }
+  .step h3 { margin-top:0; }
+  .ac { color:var(--accent); font-weight:600; }
+  .ev { color:var(--warn); font-weight:600; }
+  .muted { color:var(--dim); }
+  ul { padding-left:1.3rem; }
+</style>
+</head>
+<body>
+<h1>PRD — Production Hardening + Admin Panel</h1>
+<p class="muted">Task slug: <code>prod-readiness-admin-panel</code> · Repo: <code>sandbox-mcp</code> · Date: 2026-07-01 · Companion: <a href="./prod-readiness-admin-panel-progress.html">progress log</a></p>
+
+<h2>1. Summary &amp; project-specific definition</h2>
+<p><strong>"Production worthy"</strong> for sandbox-mcp means: the HTTP control/data plane survives deploys and backend hiccups without dropping work or crashing (graceful shutdown, pg pool resilience), cannot be trivially DoS'd or brute-forced by unauthenticated clients (body limits, input bounds, auth-failure rate limiting, metrics auth), leaks no secrets via the repo or logs, and ships with CI, lint, a lean container, and truthful docs. It does <em>not</em> mean multi-region HA, admin RBAC, or a compliance-grade audit pipeline — those are recorded follow-ups.</p>
+<p><strong>"Admin panel"</strong> means: a self-contained, zero-build static UI served by the existing HTTP server at <code>GET /admin/ui</code>, layered on the <em>existing</em> management API (<code>/management/*</code>, <code>/admin/*</code>). The administrator unlocks it with the existing management key, creates accounts, issues/rotates/disables managed API keys and JWT keys, and gets a one-time <strong>credential handoff screen</strong> (secret + base URL + ready curl + MCP config, one copy button) for distributing credentials. It is <em>not</em> a new auth system: no admin identities, no sessions, no email delivery. The server never stores plaintext secrets; the panel never logs them.</p>
+
+<h2>2. Goals</h2>
+<ul>
+  <li>Fix all CRITICAL and selected HIGH/MEDIUM/LOW production-readiness findings (scope table below).</li>
+  <li>Ship the admin panel over the existing management API with a guided create-account → issue-key → handoff flow.</li>
+  <li>Add CI (GitHub Actions) + minimal ESLint so regressions are caught on every PR.</li>
+  <li>Record every deferred finding in <code>docs/follow-ups.md</code> with the blocking design decision named.</li>
+</ul>
+
+<h2>3. Non-goals</h2>
+<ul>
+  <li>No admin RBAC / multi-admin identity; the shared management bearer remains the control-plane credential.</li>
+  <li>No email/URL credential delivery; distribution = operator copies the handoff block.</li>
+  <li>No frontend framework, bundler, or webfonts; vanilla HTML/JS/CSS only.</li>
+  <li>No MCP session store / sticky-routing rework; no pagination redesign; no Prettier whole-repo reformat; no shared cross-replica rate-limit store.</li>
+  <li><code>landing/index.html</code> stays unwired.</li>
+</ul>
+
+<h2>4. Scope decision (audit findings)</h2>
+<table>
+  <tr><th>#</th><th>Finding</th><th>Severity</th><th>Disposition</th></tr>
+  <tr><td>1</td><td><code>.sandbox-mcp-jwt/</code> not in <code>.gitignore</code></td><td><span class="chip crit">CRIT</span></td><td>Fix — Step 1 (preventive; git history verified clean, no rotation needed)</td></tr>
+  <tr><td>2</td><td>No graceful shutdown</td><td><span class="chip crit">CRIT</span></td><td>Fix — Step 3</td></tr>
+  <tr><td>3</td><td>pg Pool missing <code>error</code> listener (process crash)</td><td><span class="chip crit">CRIT</span></td><td>Fix — Step 3</td></tr>
+  <tr><td>4</td><td><code>/metrics</code> unauthenticated</td><td><span class="chip high">HIGH</span></td><td>Fix — Step 5 (management bearer)</td></tr>
+  <tr><td>5</td><td>Unbounded request body buffering (pre-auth DoS)</td><td><span class="chip high">HIGH</span></td><td>Fix — Step 4</td></tr>
+  <tr><td>6</td><td>No input length/array/content bounds</td><td><span class="chip high">HIGH</span></td><td>Fix — Step 4</td></tr>
+  <tr><td>7</td><td>No rate limiting on auth attempts</td><td><span class="chip high">HIGH</span></td><td>Fix — Step 5 (per-IP, in-memory, per-replica)</td></tr>
+  <tr><td>10</td><td>No pg connection/idle/statement timeouts</td><td><span class="chip med">MED</span></td><td>Fix — Step 3</td></tr>
+  <tr><td>11</td><td><code>rejectUnauthorized:false</code> for PGSSL/require</td><td><span class="chip med">MED</span></td><td>Document — Steps 1 &amp; 8 (<code>verify-full</code> already supported; disclose in .env.example + README)</td></tr>
+  <tr><td>14a</td><td>MCP sessions never expire (unbounded memory)</td><td><span class="chip med">MED</span></td><td>Fix — Step 5 (idle TTL; planner amendment)</td></tr>
+  <tr><td>15</td><td>No CI, no lint</td><td><span class="chip med">MED</span></td><td>Fix — Step 2 (ESLint only; Prettier deferred — blame-destroying reformat)</td></tr>
+  <tr><td>16</td><td>Single-stage Dockerfile, no HEALTHCHECK</td><td><span class="chip med">MED</span></td><td>Fix — Step 6</td></tr>
+  <tr><td>17</td><td>dotenv <code>override:true</code> + parent-dir walk</td><td><span class="chip med">MED</span></td><td>Fix — Step 1</td></tr>
+  <tr><td>18</td><td><code>.env.example</code> incomplete</td><td><span class="chip low">LOW</span></td><td>Fix — Step 1</td></tr>
+  <tr><td>19</td><td>README scope-column drift</td><td><span class="chip low">LOW</span></td><td>Fix — Step 8</td></tr>
+  <tr><td>20</td><td>MCP malformed JSON → 500</td><td><span class="chip low">LOW</span></td><td>Fix — Step 4 (falls out of shared body reader)</td></tr>
+  <tr><td>8</td><td>Data-plane actions not audited</td><td><span class="chip defer">DEFER</span></td><td>Follow-up — needs event taxonomy + retention decision</td></tr>
+  <tr><td>9</td><td>Audit persistence fire-and-forget</td><td><span class="chip defer">DEFER</span></td><td>Follow-up — pointless until #8 exists</td></tr>
+  <tr><td>12</td><td>Unbounded list queries / no pagination</td><td><span class="chip defer">DEFER</span></td><td>Follow-up — API-shape decision, breaks clients</td></tr>
+  <tr><td>13</td><td>N+1 in <code>GET /admin/clients</code></td><td><span class="chip defer">DEFER</span></td><td>Follow-up — bounded by account count</td></tr>
+  <tr><td>14b</td><td>MCP sessions per-replica (sticky routing)</td><td><span class="chip defer">DEFER</span></td><td>Follow-up — infra design decision</td></tr>
+  <tr><td>21</td><td>Remaining test gaps</td><td><span class="chip defer">DEFER</span></td><td>Partially closed incidentally by per-step tests; rest follow-up</td></tr>
+</table>
+
+<h2>5. Constraints (security / privacy)</h2>
+<ul>
+  <li>Plaintext managed secrets are returned exactly once by the API and must never be logged, stored server-side, or persisted by the panel beyond the one-time screen (in-memory / optional <code>sessionStorage</code> for the management key only).</li>
+  <li>Panel assets: CSP <code>default-src 'none'</code> with <code>'self'</code>-only script/style/connect; no external resources; no <code>innerHTML</code> with API data; <code>X-Content-Type-Options: nosniff</code>, <code>Referrer-Policy: no-referrer</code>, <code>Cache-Control: no-store</code> on HTML, <code>X-Robots-Tag: noindex</code>.</li>
+  <li>Static panel HTML is intentionally public (contains no secrets/data; all data calls hit bearer-authed endpoints). Panel is 404 when no management key is configured.</li>
+  <li><code>TRUST_PROXY</code> defaults false — never trust <code>X-Forwarded-For</code> unless explicitly enabled; when enabled, only the rightmost (proxy-appended) hop is used.</li>
+  <li>CSRF is structurally impossible against the management API from the panel's origin model: auth is bearer-only (no cookies), and the server sets no CORS headers — cross-origin pages cannot attach the token. This invariant must hold: adding cookie auth or <code>Access-Control-Allow-Origin</code> would reopen CSRF and requires revisiting this PRD.</li>
+  <li>Unlock field: <code>type="password"</code> + <code>autocomplete="off"</code>; management key defaults to memory-only, <code>sessionStorage</code> strictly opt-in with the XSS/tab-scope tradeoff documented in the README panel section.</li>
+  <li>No new runtime dependencies. New devDeps limited to ESLint packages.</li>
+  <li>Body buffering happens before auth today — the Step 4 cap is the primary unauthenticated-DoS fix.</li>
+</ul>
+
+<h2>6. Plan — steps, acceptance criteria, evidence</h2>
+
+<div class="step"><h3>Step 0 — Baseline gate</h3>
+<ul><li><span class="ac">AC:</span> <code>npm test</code> green before any change (blocker if not).</li>
+<li><span class="ev">Evidence:</span> captured test output in progress log.</li></ul></div>
+
+<div class="step"><h3>Step 1 — Secret hygiene &amp; env-loading correctness (findings 1, 17, 18, 11-docs)</h3>
+<p class="muted">Files: <code>.gitignore</code>, <code>src/env.ts</code>, <code>.env.example</code></p>
+<ul>
+<li>Add <code>.sandbox-mcp-jwt/</code> to <code>.gitignore</code>.</li>
+<li><code>loadEnv()</code>: <code>override:false</code> (real env wins), stop walking parent dirs; keep <code>cwd/.env</code> only.</li>
+<li><code>.env.example</code>: add all consumed vars incl. <code>ADMIN_TOKEN</code>, <code>SANDBOX_MANAGEMENT_KEY</code>, <code>HOST</code>, <code>SANDBOX_API_KEYS_JSON</code>, <code>LMDB_PATH</code>, <code>MANAGED_API_KEYS_FILE/DIR</code>, <code>POSTGRES_IMPORT_SOURCE</code>, PGSSL modes with <code>verify-full</code> disclosure.</li>
+<li><span class="ac">AC:</span> <code>git check-ignore .sandbox-mcp-jwt/x</code> exits 0; with shell <code>FOO=real</code> and <code>.env</code> <code>FOO=file</code>, <code>process.env.FOO === 'real'</code>; env-var grep sweep (<code>grep -rhoE 'env\.[A-Z_]+' src</code>) ⊆ <code>.env.example</code>.</li>
+<li><span class="ev">Evidence:</span> new <code>test/env.test.mjs</code>; grep diff; <code>npm test</code>.</li>
+</ul></div>
+
+<div class="step"><h3>Step 2 — CI + minimal ESLint (finding 15)</h3>
+<p class="muted">Files: <code>.github/workflows/ci.yml</code>, <code>eslint.config.js</code>, <code>package.json</code></p>
+<ul>
+<li>Actions: Node 22, <code>npm ci</code> → <code>npm run lint</code> → <code>npm test</code>, on push + PR. ESLint 9 flat config, typescript-eslint recommended tuned to pass current code with zero source edits.</li>
+<li><span class="ac">AC:</span> <code>npm run lint</code> exits 0 with no source-file edits in this step; workflow YAML valid.</li>
+<li><span class="ev">Evidence:</span> lint output; workflow file; <code>npm test</code>.</li>
+</ul></div>
+
+<div class="step"><h3>Step 3 — Process lifecycle robustness (findings 2, 3, 10)</h3>
+<p class="muted">Files: <code>src/scripts/http-server.ts</code>, <code>src/pg/pgPool.ts</code>, <code>src/pg/poolCache.ts</code></p>
+<ul>
+<li>SIGTERM/SIGINT → <code>server.close()</code>, drain, close shared pg pool, 10s hard-exit deadline (<code>unref()</code>'d), structured <code>server.shutdown</code> log.</li>
+<li><code>pool.on('error')</code> logs <code>pg.pool_idle_error</code>, never crashes. Pool config gains <code>connectionTimeoutMillis</code> (10s), <code>idleTimeoutMillis</code> (30s), <code>statement_timeout</code> (30s), env-overridable.</li>
+<li><span class="ac">AC:</span> SIGTERM on running server → exit 0 within deadline + shutdown log, in-flight request completes; emitted pool error doesn't kill the process; config resolver returns the three timeouts.</li>
+<li><span class="ev">Evidence:</span> new <code>test/shutdown.test.mjs</code> (spawn dist server, SIGTERM, assert); extended pgPool tests; <code>npm test</code>.</li>
+</ul></div>
+
+<div class="step"><h3>Step 4 — Body limits, input bounds, MCP 400 (findings 5, 6, 20)</h3>
+<p class="muted">Files: <code>src/server/validation.ts</code>, <code>httpServer.ts</code>, <code>httpMcp.ts</code>, <code>managementApi.ts</code></p>
+<ul>
+<li>One shared <code>readJsonBody(req, {maxBytes})</code> replaces 3 duplicates; checks Content-Length AND streamed byte count; <code>PayloadTooLargeError</code> → 413. Limits: 10 MiB data/MCP, 256 KiB management; env-overridable (<code>SANDBOX_MAX_BODY_BYTES</code>, <code>MANAGEMENT_MAX_BODY_BYTES</code>).</li>
+<li>Validation bounds: string max lengths (path 4096, name 256, command 64 KiB, generic 1 MiB), arrays ≤200 entries, pushes ≤100 files; management validators share the module.</li>
+<li>MCP malformed JSON → 400 (falls out of the shared reader).</li>
+<li><span class="ac">AC:</span> 11 MiB POST → 413; lying Content-Length with 20 MiB stream → 413; oversized path / 201-element array / 101-file push → 400; MCP <code>{invalid</code> → 400; <code>grep -rn "async function readJsonBody" src</code> → exactly 1 hit.</li>
+<li><span class="ev">Evidence:</span> new <code>test/body-limits.test.mjs</code>; extended http-server/http-mcp tests; grep; <code>npm test</code>.</li>
+</ul></div>
+
+<div class="step"><h3>Step 5 — Metrics auth, auth-failure rate limiting, MCP session TTL (findings 4, 7, 14a)</h3>
+<p class="muted">Files: <code>httpServer.ts</code>, new <code>src/server/rateLimit.ts</code>, <code>httpMcp.ts</code>, <code>README.md</code></p>
+<ul>
+<li><code>GET /metrics</code> requires management bearer; <code>/health</code> stays public (Render health check).</li>
+<li>In-memory fixed-window per-IP limiter on auth <em>failures</em> (default 10 failures / 60s → 429 + <code>Retry-After</code>), across REST/MCP/management. IP from socket, or — only when <code>TRUST_PROXY=true</code> — the <strong>rightmost</strong> <code>X-Forwarded-For</code> entry (the hop appended by the trusted proxy; the leftmost is client-supplied and spoofable). Once an IP is throttled, <em>all</em> auth attempts from it get 429 until the window expires, including ones presenting a valid key (protects scrypt work; documented). Map capped (~10k IPs) with sweep. Per-replica; documented. <code>render.yaml</code> gains <code>TRUST_PROXY=true</code> as an explicit deliverable of this step.</li>
+<li>Unauthenticated <code>GET /health</code> keeps <code>ok</code>/<code>commit</code>/backend booleans but stops echoing raw backend probe error strings (infra-detail leak; plan-review advisory).</li>
+<li>MCP sessions get <code>lastSeenAt</code> + sweep closing transports idle &gt; 30 min (<code>MCP_SESSION_TTL_MS</code>).</li>
+<li><span class="ac">AC:</span> <code>/metrics</code> unauth → 401, with management bearer → 200; 11th bad-key attempt → 429; a spoofed <em>leftmost</em> XFF value does not change the selected bucket under <code>TRUST_PROXY=true</code>; valid traffic from other IPs unaffected; throttled IP + valid key → 429 within the window, 200 after; post-window recovery works; idle-expired session id → 404 and map returns to 0; limiter map bounded under 20k-IP synthetic test; <code>/health</code> body contains no raw error strings when a backend probe fails.</li>
+<li><span class="ev">Evidence:</span> new <code>test/rate-limit.test.mjs</code>, <code>test/metrics-auth.test.mjs</code>; extended http-mcp tests; <code>npm test</code>.</li>
+</ul></div>
+
+<div class="step"><h3>Step 6 — Dockerfile multi-stage + HEALTHCHECK (finding 16)</h3>
+<ul>
+<li>Builder stage (all deps, tsc build) → runtime stage (prod deps, <code>dist/</code>, <code>USER node</code>); <code>HEALTHCHECK</code> via node fetch against <code>/health</code>.</li>
+<li><span class="ac">AC:</span> image builds; no <code>typescript</code>/<code>tsx</code> in final image; HEALTHCHECK present in inspect; container reaches healthy; image smaller than single-stage.</li>
+<li><span class="ev">Evidence:</span> docker build/run/inspect transcript (environment-dependent: if Docker unavailable locally, mark and verify on deploy).</li>
+</ul></div>
+
+<div class="step"><h3>Step 7a — Admin panel serving infrastructure</h3>
+<p class="muted">Files: new <code>src/server/adminUi.ts</code>, <code>src/server/adminUi/{index.html,app.js,style.css}</code>, <code>httpServer.ts</code>, <code>package.json</code>, new <code>scripts/copy-assets.mjs</code></p>
+<ul>
+<li>Assets live in <code>src/server/adminUi/</code>; build becomes <code>tsc &amp;&amp; node scripts/copy-assets.mjs</code>; runtime reads via <code>new URL('./adminUi/…', import.meta.url)</code> once at startup (works under tsx dev and dist).</li>
+<li>Route <code>GET /admin/ui</code> (+ <code>app.js</code>, <code>style.css</code>) dispatched <em>before</em> the <code>/admin/*</code> management handler (which would otherwise 401 it — verified). Served only when a management key is configured, else 404.</li>
+<li>Headers: CSP <code>default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'</code>; nosniff; no-referrer; <code>Cache-Control: no-store</code> (HTML); <code>X-Robots-Tag: noindex, nofollow</code>.</li>
+<li><span class="ac">AC:</span> <code>curl -I /admin/ui</code> → 200 text/html with all headers; 404 when no management key configured; <code>dist/server/adminUi/index.html</code> exists after build; management API routes still authed (regression test for dispatch ordering).</li>
+<li><span class="ev">Evidence:</span> new <code>test/admin-ui.test.mjs</code>; curl transcript; <code>ls dist/server/adminUi/</code>; <code>npm test</code>.</li>
+</ul></div>
+
+<div class="step"><h3>Step 7b — Admin panel UI (design-sensitive)</h3>
+<p class="muted">Files: <code>src/server/adminUi/index.html</code>, <code>app.js</code>, <code>style.css</code> — vanilla, zero build, zero external resources</p>
+<ul>
+<li><strong>Views:</strong> (1) Unlock — paste management key, validated via <code>GET /management/accounts</code>, in-memory + optional <code>sessionStorage</code>, visible Lock button; (2) Accounts list — slug/name/status badge/caps/key counts, "New client" primary action; (3) Account detail — PATCH status, delete with cascade-confirm (mirrors API 409 contract), API-key table with rotate/disable/enable/delete, JWT-key table with register (client-side ES256 JWK shape check)/toggle/delete; (4) <strong>Guided credential flow</strong> — create account → issue key (name + scope checkboxes) → one-time handoff screen: secret reveal box + copy, pre-composed handoff block (base URL, key, ready curl for <code>/sandbox/status</code>, paste-ready MCP JSON config), single "Copy handoff message" button, "shown once, not stored" warning; rotation lands on the same screen; (5) empty/error states — onboarding copy, 503/network banners.</li>
+<li><strong>Security ACs:</strong> no external URLs in assets (grep); <code>grep -c "innerHTML" app.js</code> → 0; no <code>console.*</code> interpolating response bodies; 401 → drop key, return to Unlock; secret exists only in the one-time screen DOM; unlock input is <code>type="password"</code> with <code>autocomplete="off"</code>; key storage memory-first, sessionStorage opt-in only.</li>
+<li><strong>Taste/originality ACs</strong> (judge rubric §7 applies; target ≥4/5): stated aesthetic direction in a <code>style.css</code> header comment (terminal-adjacent dark control panel, monospace for prefixes/keys); one accent color for primary actions, destructive visually distinct, statuses as badges; system font stack; layout holds at 360px and 1440px; keyboard-only completes the full flow with visible focus states; screenshot must not read as scaffolded template.</li>
+<li><span class="ac">AC (functional):</span> against a live local server (file backend, <code>ADMIN_TOKEN=test</code>): unlock → create account → issue key → copy handoff → the copied curl succeeds → rotate → old key 401 / new key 200 → disable account → key 401. Each observable.</li>
+<li><span class="ev">Evidence:</span> manual walkthrough transcript with real curl outputs; screenshots (list + handoff); greps; <code>npm test</code>.</li>
+</ul></div>
+
+<div class="step"><h3>Step 7c — Panel contract tests</h3>
+<ul>
+<li>Node tests pinning the exact management-API sequence the panel makes (create account → create key → rotate → disable) and the response fields the UI depends on (<code>plaintextSecret</code>, <code>keyPrefix</code>, <code>status</code>); asset route/header/404 coverage.</li>
+<li><span class="ac">AC:</span> backend drift in those fields fails tests without a browser.</li>
+<li><span class="ev">Evidence:</span> <code>node --test test/admin-ui.test.mjs</code>; <code>npm test</code>.</li>
+</ul></div>
+
+<div class="step"><h3>Step 8 — Documentation truth pass (finding 19 + all new surface)</h3>
+<ul>
+<li>Fix scope-column drift; document <code>/metrics</code> auth, body limits + env overrides, rate limiting + per-replica caveat + <code>TRUST_PROXY</code>, shutdown behavior, config precedence, PGSSL <code>verify-full</code> option, MCP session TTL, Admin panel section.</li>
+<li><span class="ac">AC:</span> README route table matches <code>httpServer.ts</code> scopes array-for-array; every new env var in both README and <code>.env.example</code> (grep sweep rerun).</li>
+<li><span class="ev">Evidence:</span> side-by-side diff review noted in progress log; grep output.</li>
+</ul></div>
+
+<div class="step"><h3>Step 9 — Deferred-findings record</h3>
+<ul>
+<li>New <code>docs/follow-ups.md</code>: one entry per deferral (8, 9, 12, 13, 14b, 21-remainder, Prettier) with file:line evidence, reason, and the blocking design decision named.</li>
+<li><span class="ac">AC:</span> each entry names the decision required, not just the symptom.</li>
+<li><span class="ev">Evidence:</span> file review.</li>
+</ul></div>
+
+<h2>7. LLM-as-judge rubric</h2>
+<table>
+<tr><th>Area</th><th>Judgment</th></tr>
+<tr><td>Correctness</td><td>Each fixed finding demonstrably closed without regressions (all pre-existing tests green).</td></tr>
+<tr><td>Acceptance coverage</td><td>Every step AC has recorded evidence in the progress log.</td></tr>
+<tr><td>Security/privacy</td><td>No plaintext secrets logged/stored; CSP enforced; TRUST_PROXY default-false; panel 404 when unconfigured; no new unauthenticated surface beyond the static assets (justified).</td></tr>
+<tr><td>Simplicity</td><td>No new runtime deps; no framework; shared body reader replaces 3 duplicates; changes idiomatic to codebase.</td></tr>
+<tr><td>Taste (panel)</td><td>≥4/5 — deliberate aesthetic, not template-generic; coherent status/action visual language.</td></tr>
+<tr><td>Originality (panel)</td><td>≥4/5 — the credential-handoff screen should feel purpose-built (copy-ready curl + MCP config), not a generic CRUD table dump.</td></tr>
+<tr><td>Maintainability</td><td>CI + lint green; tests per step; follow-ups documented.</td></tr>
+<tr><td>Validation</td><td><code>npm run lint</code> + <code>npm test</code> at every step; live walkthrough for the panel; SIGTERM/docker smoke.</td></tr>
+</table>
+
+<h2>8. Validation commands</h2>
+<pre>npm run lint          # after Step 2
+npm test              # build (tsc) + node --test test/*.test.mjs — every step
+node --test test/admin-ui.test.mjs   # panel contract tests
+ADMIN_TOKEN=test npm run dev:http   # live panel walkthrough (file store is the default backend)
+docker build -t sandbox-mcp . &amp;&amp; docker inspect ...     # Step 6 (env-dependent)</pre>
+
+<h2>9. Open questions / assumptions (none blocking)</h2>
+<ul>
+<li><code>/metrics</code> principal = management key only; a scraper token is a trivial follow-up if needed. <em>Assumed operator-only.</em></li>
+<li>Panel path <code>/admin/ui</code> with pre-dispatch routing + regression test (chosen over <code>/panel</code> for discoverability; ordering pinned by test).</li>
+<li>Body-size defaults 10 MiB / 256 KiB assumed adequate for Daytona file pushes; env-overridable either way.</li>
+<li><code>TRUST_PROXY=true</code> recommended in <code>render.yaml</code> for meaningful per-IP limits behind Render's LB.</li>
+<li>dotenv precedence flip may surprise devs who relied on <code>.env</code> overriding shell vars — README callout.</li>
+<li>Working tree has unrelated untracked files (<code>landing/</code>, planning MDs, modified README) — commits must not sweep them in.</li>
+</ul>
+
+<h2>10. Definition of done</h2>
+<ol>
+<li><code>npm test</code> and <code>npm run lint</code> green at HEAD; CI workflow green.</li>
+<li>All in-scope findings closed with per-step evidence recorded in the progress log.</li>
+<li>Panel walkthrough (unlock → create → issue → handoff-curl-works → rotate → disable) succeeds live, with screenshots.</li>
+<li>Docker image builds with HEALTHCHECK; SIGTERM exits cleanly.</li>
+<li><code>docs/follow-ups.md</code> covers every deferral.</li>
+<li>No new runtime dependencies.</li>
+</ol>
+</body>
+</html>

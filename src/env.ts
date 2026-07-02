@@ -6,21 +6,13 @@ let loaded = false;
 
 export function loadEnv() {
   if (loaded) return;
-
-  const candidates = [
-    resolve(process.cwd(), '.env'),
-    resolve(process.cwd(), '../.env'),
-    resolve(process.cwd(), '../../.env'),
-  ];
-
-  for (const path of candidates) {
-    if (existsSync(path)) {
-      config({ path, override: true });
-      loaded = true;
-      return;
-    }
-  }
-
-  config({ override: true });
   loaded = true;
+
+  // Only the cwd .env is considered, and real environment variables always
+  // win over .env values — a deployed service must never have its injected
+  // env overridden by a stray dotfile.
+  const path = resolve(process.cwd(), '.env');
+  if (existsSync(path)) {
+    config({ path, override: false });
+  }
 }
