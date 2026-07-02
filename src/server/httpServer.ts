@@ -3,7 +3,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 import type { ManagedIdentityStore } from '../management/storage.js';
 import type { SandboxTenantContext } from '../sandbox/types.js';
-import { authenticateSandboxRequest, type ApiKeyRecord } from './auth.js';
+import { authenticateManagementKey, authenticateSandboxRequest, type ApiKeyRecord } from './auth.js';
+import { clientKey, resolveRateLimiterFromEnv, resolveTrustProxy, type AuthFailureRateLimiter } from './rateLimit.js';
 import { ForbiddenError, requireScopes, type Scope } from './authorization.js';
 import { createMcpHttpHandler } from './httpMcp.js';
 import { createManagementApiHandler, type AuditEvent } from './managementApi.js';
@@ -37,18 +38,23 @@ export type HttpServerOptions = {
   logger?: (event: LogEvent) => void;
   /** Optional backend reachability probe surfaced on GET /health. */
   healthProbe?: () => Promise<{ backend: string; ok: boolean; error?: string }>;
+  /** Override the auth-failure rate limiter (tests). */
+  rateLimiter?: AuthFailureRateLimiter;
 };
 
 class ServiceUnavailableError extends Error {}
 
 async function probeBackend(
   healthProbe: (() => Promise<{ backend: string; ok: boolean; error?: string }>) | undefined,
-): Promise<{ backend: string; ok: boolean; error?: string } | null> {
+): Promise<{ backend: string; ok: boolean } | null> {
   if (!healthProbe) return null;
+  // Raw probe error strings can leak infra details (hosts, drivers) to
+  // unauthenticated callers; /health only reports the boolean.
   try {
-    return await healthProbe();
-  } catch (error) {
-    return { backend: 'unknown', ok: false, error: error instanceof Error ? error.message : 'health probe failed' };
+    const result = await healthProbe();
+    return { backend: result.backend, ok: result.ok };
+  } catch {
+    return { backend: 'unknown', ok: false };
   }
 }
 
@@ -58,18 +64,22 @@ export function createHttpServer(options: HttpServerOptions): Server {
   const logger = options.logger ?? defaultLogger;
   const isConfigured = apiKeys.length > 0 || !!options.managedIdentityStore;
   const maxBodyBytes = resolveMaxBodyBytes(process.env.SANDBOX_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES);
-  const mcpHandler = createMcpHttpHandler({ operations, apiKeys, managedIdentityStore: options.managedIdentityStore, telemetry, logger });
+  const managementKey = options.adminToken?.trim() ? options.adminToken : options.managementKey;
+  const rateLimiter = options.rateLimiter ?? resolveRateLimiterFromEnv();
+  const trustProxy = resolveTrustProxy();
+  const mcpHandler = createMcpHttpHandler({ operations, apiKeys, managedIdentityStore: options.managedIdentityStore, telemetry, logger, rateLimiter, trustProxy });
   const managementHandler = createManagementApiHandler({
-    managementKey: options.adminToken?.trim() ? options.adminToken : options.managementKey,
+    managementKey,
     store: options.managedIdentityStore,
     onAuditEvent: options.onAuditEvent,
     telemetry,
     logger,
+    rateLimiter,
+    trustProxy,
   });
 
   const routes: Record<string, { scopes?: Scope[]; handler: (body: any, context: SandboxTenantContext) => Promise<unknown> }> = {
     'GET /health': { handler: async () => ({ ok: true, configured: isConfigured, commit: process.env.BUILD_COMMIT ?? process.env.RENDER_GIT_COMMIT ?? 'unknown', auth: { apiKeysConfigured: apiKeys.length }, backend: await probeBackend(options.healthProbe) }) },
-    'GET /metrics': { handler: async () => telemetry.getSnapshot() },
     'GET /sandbox/status': { scopes: ['read'], handler: async (_body, context) => await operations.status(context) },
     'GET /sandbox/snapshots': { scopes: ['read'], handler: async (_body, context) => await operations.listSnapshots(context) },
     'GET /sandbox/checkpoints': { scopes: ['read'], handler: async (body, context) => await operations.listCheckpoints({ sandbox: optionalString(body, 'sandbox') }, context) },
@@ -119,11 +129,24 @@ export function createHttpServer(options: HttpServerOptions): Server {
         return;
       }
 
+      if (url.pathname === '/metrics') {
+        // Telemetry (auth-failure counts, route stats) is operator data:
+        // require the management bearer rather than exposing it publicly.
+        const auth = authenticateManagementKey(request.headers.authorization, managementKey);
+        if (!auth.ok) {
+          response.setHeader('WWW-Authenticate', 'Bearer');
+          sendJson(response, auth.status, { error: auth.error });
+          return;
+        }
+        sendJson(response, 200, telemetry.getSnapshot());
+        return;
+      }
+
       if (url.pathname.startsWith('/management/') || url.pathname.startsWith('/admin/')) {
         if (await managementHandler(request, response)) return;
       }
 
-      await handleRequest(request, response, routes, apiKeys, options.managedIdentityStore, telemetry, logger, maxBodyBytes);
+      await handleRequest(request, response, routes, apiKeys, options.managedIdentityStore, telemetry, logger, maxBodyBytes, rateLimiter, trustProxy);
     } catch (error) {
       const requestId = readHeader(request, 'x-request-id') ?? randomUUID();
       const statusCode = error instanceof BadRequestError ? 400 : error instanceof ForbiddenError ? 403 : error instanceof PayloadTooLargeError ? 413 : error instanceof ServiceUnavailableError ? 503 : 500;
@@ -145,6 +168,8 @@ async function handleRequest(
   telemetry: InMemoryTelemetry,
   logger: (event: LogEvent) => void,
   maxBodyBytes: number,
+  rateLimiter: AuthFailureRateLimiter,
+  trustProxy: boolean,
 ) {
   const started = Date.now();
   const requestId = readHeader(request, 'x-request-id') ?? randomUUID();
@@ -163,13 +188,24 @@ async function handleRequest(
 
   let context: SandboxTenantContext = { tenantId: 'default', sandboxName: 'default' };
 
-  if (routeKey !== 'GET /health' && routeKey !== 'GET /metrics') {
+  if (routeKey !== 'GET /health') {
     if (apiKeys.length === 0 && !managedIdentityStore) {
       throw new ServiceUnavailableError('Server not configured yet. Set SANDBOX_API_KEYS or SANDBOX_API_KEYS_JSON and redeploy.');
     }
 
+    const client = clientKey(request, trustProxy);
+    const throttle = rateLimiter.check(client);
+    if (throttle.throttled) {
+      telemetry.recordRestRequest(429);
+      response.setHeader('Retry-After', String(throttle.retryAfterSeconds));
+      logger({ level: 'warn', event: 'rest.rate_limited', transport: 'rest', requestId, route: routeKey, statusCode: 429, outcome: 'rate_limited', durationMs: Date.now() - started });
+      sendJson(response, 429, { error: 'Too many failed authentication attempts. Retry later.' });
+      return;
+    }
+
     const auth = await authenticateSandboxRequest(request.headers.authorization, apiKeys, managedIdentityStore);
     if (!auth.ok) {
+      if (auth.status === 401) rateLimiter.recordFailure(client);
       telemetry.recordRestAuthFailure();
       response.setHeader('WWW-Authenticate', 'Bearer');
       logger({ level: 'warn', event: 'rest.auth_failed', transport: 'rest', requestId, route: routeKey, statusCode: auth.status, outcome: 'unauthorized', durationMs: Date.now() - started, error: auth.error });
@@ -183,7 +219,7 @@ async function handleRequest(
   }
 
   const body = method === 'GET' ? Object.fromEntries(url.searchParams.entries()) : await readJsonBody(request, { maxBytes: maxBodyBytes });
-  if (routeKey !== 'GET /health' && routeKey !== 'GET /metrics') {
+  if (routeKey !== 'GET /health') {
     context = { ...context, sandboxName: resolveSandboxName(method, url, body) };
   }
 

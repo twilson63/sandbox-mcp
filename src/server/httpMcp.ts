@@ -10,10 +10,14 @@ import { createMcpServer } from './mcpServer.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
 import { BadRequestError, DEFAULT_MAX_BODY_BYTES, PayloadTooLargeError, readJsonBody, resolveMaxBodyBytes } from './validation.js';
+import { clientKey, type AuthFailureRateLimiter } from './rateLimit.js';
+
+const DEFAULT_SESSION_TTL_MS = 30 * 60 * 1000;
 
 type SessionEntry = {
   transport: StreamableHTTPServerTransport;
   authPolicy: SessionAuthPolicy;
+  lastSeenAt: number;
 };
 
 type SessionAuthPolicy = {
@@ -28,14 +32,33 @@ export type McpHttpHandlerOptions = {
   managedIdentityStore?: ManagedIdentityStore;
   telemetry?: InMemoryTelemetry;
   logger?: (event: LogEvent) => void;
+  rateLimiter?: AuthFailureRateLimiter;
+  trustProxy?: boolean;
+  /** Idle-session eviction TTL; defaults to MCP_SESSION_TTL_MS or 30 min. */
+  sessionTtlMs?: number;
 };
 
 export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
   const sessions = new Map<string, SessionEntry>();
   const telemetry = options.telemetry ?? new InMemoryTelemetry();
   const logger = options.logger ?? defaultLogger;
+  const sessionTtlMs = options.sessionTtlMs ?? resolveSessionTtlMs(process.env.MCP_SESSION_TTL_MS);
 
-  return async function handleMcpRequest(request: IncomingMessage, response: ServerResponse) {
+  // Sessions are in-memory: without eviction, abandoned transports
+  // accumulate for the life of the process.
+  const sweep = setInterval(() => {
+    const cutoff = Date.now() - sessionTtlMs;
+    for (const [sessionId, entry] of sessions) {
+      if (entry.lastSeenAt < cutoff) {
+        sessions.delete(sessionId);
+        void entry.transport.close().catch(() => undefined);
+        logger({ level: 'info', event: 'mcp.session_expired', transport: 'mcp', sessionId, outcome: 'expired' });
+      }
+    }
+  }, Math.min(sessionTtlMs, 60_000));
+  sweep.unref();
+
+  const handleMcpRequest = async function handleMcpRequest(request: IncomingMessage, response: ServerResponse) {
     const started = Date.now();
     const requestId = readHeader(request, 'x-request-id') ?? randomUUID();
     response.setHeader('X-Request-Id', requestId);
@@ -48,8 +71,20 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
       return;
     }
 
+    const client = clientKey(request, options.trustProxy ?? false);
+    if (options.rateLimiter) {
+      const throttle = options.rateLimiter.check(client);
+      if (throttle.throttled) {
+        response.setHeader('Retry-After', String(throttle.retryAfterSeconds));
+        sendJson(response, 429, { error: 'Too many failed authentication attempts. Retry later.' });
+        logger({ level: 'warn', event: 'mcp.rate_limited', transport: 'mcp', requestId, statusCode: 429, outcome: 'rate_limited', durationMs: Date.now() - started });
+        return;
+      }
+    }
+
     const auth = await authenticateSandboxRequest(request.headers.authorization, options.apiKeys, options.managedIdentityStore);
     if (!auth.ok) {
+      if (auth.status === 401) options.rateLimiter?.recordFailure(client);
       telemetry.recordMcpAuthFailure();
       response.setHeader('WWW-Authenticate', 'Bearer');
       sendJson(response, auth.status, { error: auth.error });
@@ -77,6 +112,7 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
         return;
       }
 
+      existing.lastSeenAt = Date.now();
       await existing.transport.handleRequest(request, response);
       return;
     }
@@ -110,6 +146,7 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
         return;
       }
 
+      existing.lastSeenAt = Date.now();
       await existing.transport.handleRequest(request, response, body);
       return;
     }
@@ -129,7 +166,7 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (newSessionId) => {
-        sessions.set(newSessionId, { transport, authPolicy });
+        sessions.set(newSessionId, { transport, authPolicy, lastSeenAt: Date.now() });
         telemetry.recordMcpSessionStarted();
         logger({ level: 'info', event: 'mcp.session_started', transport: 'mcp', requestId, tenantId: auth.apiKey.name, statusCode: 200, outcome: 'success', durationMs: Date.now() - started, sessionId: newSessionId });
       },
@@ -158,8 +195,17 @@ export function createMcpHttpHandler(options: McpHttpHandlerOptions) {
     await server.connect(transport);
     await transport.handleRequest(request, response, body);
   };
+
+  /** Visible for tests: live session count. */
+  handleMcpRequest.sessionCount = () => sessions.size;
+  return handleMcpRequest;
 }
 
+
+function resolveSessionTtlMs(raw: string | undefined): number {
+  const value = raw?.trim() ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_SESSION_TTL_MS;
+}
 
 function authPolicyFromApiKey(apiKey: ApiKeyRecord): SessionAuthPolicy {
   return {

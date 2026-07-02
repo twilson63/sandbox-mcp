@@ -6,6 +6,7 @@ import { capabilitySchema, jwtPublicKeySchema, type JwtKeyRecord, type ManagedAc
 import { authenticateManagementKey } from './auth.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
 import { BadRequestError, DEFAULT_MANAGEMENT_MAX_BODY_BYTES, MAX_NAME_LENGTH, PayloadTooLargeError, readJsonBody, resolveMaxBodyBytes } from './validation.js';
+import { clientKey, type AuthFailureRateLimiter } from './rateLimit.js';
 
 export type AuditEvent = {
   requestId: string;
@@ -22,6 +23,8 @@ export type ManagementApiOptions = {
   onAuditEvent?: (event: AuditEvent) => void;
   telemetry?: InMemoryTelemetry;
   logger?: (event: LogEvent) => void;
+  rateLimiter?: AuthFailureRateLimiter;
+  trustProxy?: boolean;
 };
 
 export function createManagementApiHandler(options: ManagementApiOptions) {
@@ -30,8 +33,20 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
     if (!url.pathname.startsWith('/management/') && !url.pathname.startsWith('/admin/')) return false;
 
     const started = Date.now();
+    const client = clientKey(request, options.trustProxy ?? false);
+    if (options.rateLimiter) {
+      const throttle = options.rateLimiter.check(client);
+      if (throttle.throttled) {
+        response.setHeader('Retry-After', String(throttle.retryAfterSeconds));
+        sendJson(response, 429, { error: 'Too many failed authentication attempts. Retry later.' });
+        (options.logger ?? defaultLogger)({ level: 'warn', event: 'management.rate_limited', transport: 'management', route: url.pathname, statusCode: 429, outcome: 'rate_limited', durationMs: Date.now() - started });
+        return true;
+      }
+    }
+
     const auth = authenticateManagementKey(request.headers.authorization, options.managementKey);
     if (!auth.ok) {
+      if (auth.status === 401) options.rateLimiter?.recordFailure(client);
       options.telemetry?.recordManagementAuthFailure();
       response.setHeader('WWW-Authenticate', 'Bearer');
       sendJson(response, auth.status, { error: auth.error });
