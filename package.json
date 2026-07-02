@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx src/scripts/daytona-mcp.ts",
     "dev:http": "tsx src/scripts/http-server.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
     "smoke:checkpoint": "node scripts/checkpoint-smoke.mjs",
     "smoke:scout": "node scripts/smoke-scout.mjs",

@@ -19,6 +19,16 @@ export default tseslint.config(
     },
   },
   {
+    files: ['src/server/adminUi/*.js'],
+    languageOptions: {
+      globals: {
+        document: 'readonly', window: 'readonly', sessionStorage: 'readonly',
+        fetch: 'readonly', navigator: 'readonly', setTimeout: 'readonly',
+        crypto: 'readonly', URL: 'readonly',
+      },
+    },
+  },
+  {
     files: ['test/**/*.mjs', 'scripts/**/*.mjs'],
     languageOptions: {
       globals: { fetch: 'readonly', process: 'readonly', console: 'readonly', URL: 'readonly', Buffer: 'readonly', setTimeout: 'readonly', clearTimeout: 'readonly', setInterval: 'readonly', clearInterval: 'readonly', AbortController: 'readonly', TextEncoder: 'readonly', TextDecoder: 'readonly', crypto: 'readonly' },

@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 import type { ManagedIdentityStore } from '../management/storage.js';
 import type { SandboxTenantContext } from '../sandbox/types.js';
+import { createAdminUiHandler, isAdminUiPath } from './adminUi.js';
 import { authenticateManagementKey, authenticateSandboxRequest, type ApiKeyRecord } from './auth.js';
 import { clientKey, resolveRateLimiterFromEnv, resolveTrustProxy, type AuthFailureRateLimiter } from './rateLimit.js';
 import { ForbiddenError, requireScopes, type Scope } from './authorization.js';
@@ -67,6 +68,7 @@ export function createHttpServer(options: HttpServerOptions): Server {
   const managementKey = options.adminToken?.trim() ? options.adminToken : options.managementKey;
   const rateLimiter = options.rateLimiter ?? resolveRateLimiterFromEnv();
   const trustProxy = resolveTrustProxy();
+  const adminUiHandler = createAdminUiHandler({ enabled: !!managementKey?.trim() });
   const mcpHandler = createMcpHttpHandler({ operations, apiKeys, managedIdentityStore: options.managedIdentityStore, telemetry, logger, rateLimiter, trustProxy });
   const managementHandler = createManagementApiHandler({
     managementKey,
@@ -139,6 +141,13 @@ export function createHttpServer(options: HttpServerOptions): Server {
           return;
         }
         sendJson(response, 200, telemetry.getSnapshot());
+        return;
+      }
+
+      // Must dispatch before the management handler: everything else under
+      // /admin/* is auth-walled, and the static panel must stay reachable.
+      if (isAdminUiPath(url.pathname)) {
+        adminUiHandler(request.method ?? 'GET', url.pathname, response);
         return;
       }
 
