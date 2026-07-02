@@ -14,7 +14,8 @@
     "smoke:mgmt-delete": "node scripts/delete-account-smoke.mjs",
     "smoke:mgmt-patch": "node scripts/patch-account-smoke.mjs",
     "start": "node dist/scripts/daytona-mcp.js",
-    "start:http": "node dist/scripts/http-server.js"
+    "start:http": "node dist/scripts/http-server.js",
+    "lint": "eslint ."
   },
   "dependencies": {
     "@daytona/sdk": "^0.192.0",
@@ -29,7 +30,10 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.3",
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.6.0",
     "tsx": "^4.19.2",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.62.1"
   }
 }

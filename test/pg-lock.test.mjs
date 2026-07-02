@@ -117,7 +117,7 @@ if (realPgUrl) {
       let inFlight = false;
       let overlap = false;
       let completed = 0;
-      const task = async (id) =>
+      const task = async (_id) =>
         lock.withLock('shared', async () => {
           if (inFlight) overlap = true;
           inFlight = true;

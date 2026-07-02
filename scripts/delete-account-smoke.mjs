@@ -6,7 +6,7 @@ const MGMT = process.env.SANDBOX_MANAGEMENT_KEY;
 if (!MGMT) { console.error('SANDBOX_MANAGEMENT_KEY missing in .env'); process.exit(1); }
 
 const ORPHAN_ID = 'e90d887e-6917-4b75-aac4-1b7d464f21da'; // from yesterday's smoke run
-const ORPHAN_SLUG = 'smoke-mgmt-moukp9t9';
+const _ORPHAN_SLUG = 'smoke-mgmt-moukp9t9';
 
 async function call(method, path, body) {
   const res = await fetch(`${BASE}${path}`, {

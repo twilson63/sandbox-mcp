@@ -435,13 +435,6 @@ function audit(options: ManagementApiOptions, event: AuditEvent) {
   options.onAuditEvent?.(event);
 }
 
-function requireObject(body: unknown, key: string): Record<string, unknown> {
-  if (!body || typeof body !== 'object' || typeof (body as any)[key] !== 'object' || (body as any)[key] === null) {
-    throw new BadRequestError(`Request body must include a non-null object ${key}`);
-  }
-  return (body as any)[key] as Record<string, unknown>;
-}
-
 function sendJson(response: ServerResponse, statusCode: number, payload: unknown) {
   response.statusCode = statusCode;
   response.setHeader('Content-Type', 'application/json; charset=utf-8');

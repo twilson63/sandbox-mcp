@@ -5,7 +5,6 @@ import type { LmdbManagedIdentityStore } from '../management/lmdbStore.js';
 import {
   parseLegacyStateFileFromDisk,
   parseLegacyManagedFileFromDisk,
-  type NormalizedSandboxState,
 } from './legacyState.js';
 
 export type MigrationSource = {
