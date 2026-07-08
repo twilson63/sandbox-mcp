@@ -105,6 +105,9 @@
     if (view.name === 'detail') return renderDetail(view);
     if (view.name === 'wizard') return renderWizard(view);
     if (view.name === 'handoff') return renderHandoff(view);
+    if (view.name === 'invites') return renderInvites(view);
+    if (view.name === 'invite-new') return renderInviteNew();
+    if (view.name === 'invite-handoff') return renderInviteHandoff(view);
   }
 
   function renderBar() {
@@ -204,7 +207,9 @@
       el('div', {},
         el('p', { class: 'eyebrow', text: 'accounts' }),
         el('h1', { text: 'Tenant accounts' })),
-      el('button', { class: 'primary', text: 'New client', onclick: () => setView({ name: 'wizard', step: 1, draft: {} }, null) }),
+      el('div', { class: 'row-actions' },
+        el('button', { class: 'ghost', text: 'Invites', onclick: () => openInvites() }),
+        el('button', { class: 'primary', text: 'New client', onclick: () => setView({ name: 'wizard', step: 1, draft: {} }, null) })),
     );
 
     if (state.accounts.length === 0) {
@@ -235,7 +240,7 @@
         },
         el('td', { class: 'mono', text: account.slug }),
         el('td', { text: account.displayName }),
-        el('td', {}, statusBadge(account.status)),
+        el('td', {}, statusBadge(account.status), account.signup ? el('span', { class: 'badge signup', text: 'self-signup' }) : null),
         el('td', { class: 'mono', text: capabilitySummary(account.capabilities) }),
         el('td', { class: 'num', text: fmtDate(account.createdAt) }),
       ),
@@ -410,7 +415,7 @@
         el('span', { class: 'slug', text: account.slug }),
         statusBadge(account.status),
       ),
-      el('p', { class: 'detail-meta', text: `created ${fmtDate(account.createdAt)} · caps ${capabilitySummary(account.capabilities)} · ${account.accountId}` }),
+      el('p', { class: 'detail-meta', text: `created ${fmtDate(account.createdAt)} · caps ${capabilitySummary(account.capabilities)} · ${account.accountId}${account.signup ? ` · self-signup via invite ${account.signup.inviteId.slice(0, 8)}… on ${fmtDate(account.signup.redeemedAt)}` : ''}` }),
       el(
         'div',
         { class: 'form-actions' },
@@ -564,6 +569,219 @@
       ),
     );
     nameInput.focus();
+  }
+
+  // ── Invites (self-serve signup gating) ───────────────────────────────────
+
+  function inviteState(invite) {
+    if (invite.status === 'revoked') return 'revoked';
+    if (invite.expiresAt && invite.expiresAt <= new Date().toISOString()) return 'expired';
+    if (invite.redemptions >= invite.maxRedemptions) return 'exhausted';
+    return 'active';
+  }
+
+  async function openInvites(message) {
+    try {
+      const payload = await api('/admin/invites');
+      setView({ name: 'invites', invites: payload.invites || [] }, message ?? null);
+    } catch (error) {
+      if (error.message !== 'unauthorized') openAccounts(error.message);
+    }
+  }
+
+  function renderInvites(view) {
+    const head = el(
+      'div',
+      { class: 'view-head' },
+      el('div', {},
+        el('p', { class: 'eyebrow', text: 'invites' }),
+        el('h1', { text: 'Invite codes' })),
+      el('div', { class: 'row-actions' },
+        el('button', { class: 'ghost', text: '← Accounts', onclick: () => openAccounts() }),
+        el('button', { class: 'primary', text: 'Mint invite', onclick: () => setView({ name: 'invite-new' }, null) })),
+    );
+
+    if (view.invites.length === 0) {
+      replace(app, banner(), head, el(
+        'div',
+        { class: 'empty' },
+        el('p', { text: 'No invites yet. An invite code lets one person (or a few, if you allow multiple redemptions) sign themselves up at /signup and register their own public key — no operator handoff of secrets.' }),
+        el('button', { class: 'primary', text: 'Mint the first invite', onclick: () => setView({ name: 'invite-new' }, null) }),
+      ));
+      return;
+    }
+
+    const rows = view.invites.map((invite) => {
+      const derived = inviteState(invite);
+      return el(
+        'tr',
+        {},
+        el('td', { text: invite.note || '—' }),
+        el('td', { class: 'mono', text: `${invite.codePrefix}…` }),
+        el('td', {}, el('span', { class: `badge ${derived}`, text: derived })),
+        el('td', { class: 'num mono', text: `${invite.redemptions}/${invite.maxRedemptions}` }),
+        el('td', { class: 'num', text: invite.expiresAt ? fmtDate(invite.expiresAt) : '—' }),
+        el('td', { class: 'num', text: fmtDate(invite.createdAt) }),
+        el('td', {}, el(
+          'div',
+          { class: 'row-actions' },
+          derived === 'active'
+            ? el('button', {
+                text: 'Revoke',
+                onclick: async () => {
+                  if (!window.confirm(`Revoke invite "${invite.note || invite.codePrefix + '…'}"? Nobody will be able to redeem it after this.`)) return;
+                  try {
+                    await api(`/admin/invites/${invite.inviteId}/revoke`, { method: 'POST' });
+                    openInvites(`✓ Invite ${invite.note ? `"${invite.note}"` : invite.codePrefix + '…'} revoked.`);
+                  } catch (error) {
+                    if (error.message !== 'unauthorized') openInvites(error.message);
+                  }
+                },
+              })
+            : null,
+          el('button', {
+            class: 'danger',
+            text: 'Delete',
+            onclick: async () => {
+              if (!window.confirm(`Delete invite "${invite.note || invite.codePrefix + '…'}"? Its redemption history disappears with it.`)) return;
+              try {
+                await api(`/admin/invites/${invite.inviteId}`, { method: 'DELETE' });
+                openInvites('✓ Invite deleted.');
+              } catch (error) {
+                if (error.message !== 'unauthorized') openInvites(error.message);
+              }
+            },
+          }),
+        )),
+      );
+    });
+
+    replace(app, banner(), head, el(
+      'table',
+      {},
+      el('thead', {}, el('tr', {},
+        el('th', { text: 'note' }),
+        el('th', { text: 'code' }),
+        el('th', { text: 'status' }),
+        el('th', { text: 'used' }),
+        el('th', { text: 'expires' }),
+        el('th', { text: 'created' }),
+        el('th', { text: '' }))),
+      el('tbody', {}, ...rows),
+    ));
+  }
+
+  function renderInviteNew() {
+    const noteInput = el('input', { type: 'text', id: 'invite-note', autocomplete: 'off', placeholder: 'who is this for? e.g. "beta wave 1"' });
+    const maxInput = el('input', { type: 'number', id: 'invite-max', min: '1', value: '1' });
+    const expiresInput = el('input', { type: 'datetime-local', id: 'invite-expires' });
+    const errorLine = el('div', { class: 'field-error' });
+
+    replace(
+      app,
+      el('button', { class: 'ghost', text: '← Invites', onclick: () => openInvites() }),
+      el('p', { class: 'eyebrow', text: 'invites' }),
+      el('h1', { text: 'Mint an invite code' }),
+      el(
+        'div',
+        { class: 'form-card' },
+        el(
+          'form',
+          {
+            onsubmit: async (event) => {
+              event.preventDefault();
+              errorLine.textContent = '';
+              const body = {};
+              if (noteInput.value.trim()) body.note = noteInput.value.trim();
+              const max = Number(maxInput.value);
+              if (Number.isInteger(max) && max >= 1) body.maxRedemptions = max;
+              if (expiresInput.value) {
+                const expires = new Date(expiresInput.value);
+                if (Number.isNaN(expires.getTime())) {
+                  errorLine.textContent = 'That expiry is not a valid date.';
+                  return;
+                }
+                body.expiresAt = expires.toISOString();
+              }
+              try {
+                const created = await api('/admin/invites', { method: 'POST', body });
+                setView({ name: 'invite-handoff', invite: created, code: created.plaintextCode }, null);
+              } catch (error) {
+                if (error.message !== 'unauthorized') errorLine.textContent = error.message;
+              }
+            },
+          },
+          el('label', { for: 'invite-note', text: 'Note (only you see this)' }),
+          noteInput,
+          el('label', { for: 'invite-max', text: 'Redemptions allowed' }),
+          maxInput,
+          el('label', { for: 'invite-expires', text: 'Expires (blank = never)' }),
+          expiresInput,
+          errorLine,
+          el('div', { class: 'form-actions' },
+            el('button', { class: 'primary', type: 'submit', text: 'Mint invite' }),
+            el('button', { class: 'ghost', type: 'button', text: 'Cancel', onclick: () => openInvites() })),
+        ),
+      ),
+    );
+    noteInput.focus();
+  }
+
+  function renderInviteHandoff(view) {
+    const { invite, code } = view;
+    const origin = window.location.origin;
+    const block = [
+      `You're invited to ${origin}`,
+      '',
+      `1. Open ${origin}/signup`,
+      '2. Generate a keypair in the browser (or paste your own ES256 public key)',
+      `3. Redeem this invite code:`,
+      '',
+      `  ${code}`,
+      '',
+      invite.maxRedemptions > 1
+        ? `This code is good for ${invite.maxRedemptions} signups${invite.expiresAt ? ` until ${fmtDate(invite.expiresAt)}` : ''}.`
+        : `This code is good for one signup${invite.expiresAt ? ` until ${fmtDate(invite.expiresAt)}` : ''}.`,
+    ].join('\n');
+
+    replace(
+      app,
+      el(
+        'div',
+        { class: 'ticket' },
+        el(
+          'div',
+          { class: 'ticket-head' },
+          el('p', { class: 'eyebrow', text: 'invite minted' }),
+          el('span', { class: 'stamp', text: 'shown once — copy it now' }),
+        ),
+        el('h1', { text: invite.note || 'Invite code' }),
+        el('p', { class: 'muted mono', text: `redemptions: ${invite.maxRedemptions} · expires: ${invite.expiresAt ? fmtDate(invite.expiresAt) : 'never'} · prefix: ${invite.codePrefix}…` }),
+        el(
+          'div',
+          { class: 'secret-box' },
+          el('code', { text: code }),
+          copyButton('Copy code', () => code),
+        ),
+        el('div', { class: 'handoff-block', text: block }),
+        el(
+          'div',
+          { class: 'form-actions' },
+          copyButton('Copy invitation message', () => block),
+          el('button', {
+            class: 'ghost',
+            text: 'Done — invite delivered',
+            onclick: () => {
+              view.code = null;
+              openInvites('✓ Invite minted and handed off.');
+            },
+          }),
+        ),
+        el('p', { class: 'ticket-warn' },
+          el('strong', { text: 'This code is shown once. ' }),
+          el('span', { text: 'The server keeps only a scrypt hash — leaving this screen discards it for good. Revoke it from the invites list if it leaks.' })),
+      ),
+    );
   }
 
   // ── New-client wizard ────────────────────────────────────────────────────

@@ -270,6 +270,9 @@ tr.row-link:hover td { background: var(--panel); }
 .badge.active { color: var(--green); border-color: #24513c; }
 .badge.disabled { color: var(--amber); border-color: #5c451e; }
 .badge.revoked { color: var(--red); border-color: #59332c; }
+.badge.expired { color: var(--amber); border-color: #5c451e; }
+.badge.exhausted { color: var(--amber-dim); border-color: #4a3a20; }
+.badge.signup { color: var(--amber); border-color: #5c451e; margin-left: .4rem; }
 
 /* ── Empty state ───────────────────────────────────────────────────────── */
 
