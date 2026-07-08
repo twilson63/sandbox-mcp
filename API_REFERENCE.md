@@ -106,6 +106,79 @@ Re-enable a JWT public-key registration.
 
 Delete/unregister a JWT public key. Future JWTs with that `kid` fail.
 
+## Invite admin API
+
+Management-bearer endpoints for minting the codes that gate public signup.
+Available even while `SIGNUP_ENABLED` is off, so operators can pre-mint codes
+before opening signup.
+
+### `POST /admin/invites`
+
+Mint an invite code. Body (all fields optional):
+
+```json
+{ "note": "beta wave 1", "maxRedemptions": 1, "expiresAt": "2026-08-01T00:00:00Z", "capabilities": { "maxSandboxes": 3 } }
+```
+
+Returns `201` with the invite record and `plaintextCode` (`inv_` + 32 hex).
+**The plaintext appears in this response only** — the server stores a scrypt
+hash plus a 12-character prefix for lookup. Per-invite `capabilities` override
+the signup defaults for accounts created with this code.
+
+### `GET /admin/invites`
+
+List invites (prefix, note, status, `redemptions`/`maxRedemptions`, expiry).
+Never returns plaintext codes or hashes.
+
+### `POST /admin/invites/{inviteId}/revoke`
+
+Revoke an invite. Redemption attempts fail from that moment; the atomic
+consume re-checks status, so a revoke wins against in-flight signups.
+
+### `DELETE /admin/invites/{inviteId}`
+
+Delete the invite record (and its redemption history).
+
+## Public signup API
+
+### `POST /signup`
+
+Unauthenticated; only served when `SIGNUP_ENABLED=true` (404 otherwise, with
+no store access). Redeems an invite code and registers an ES256 public key:
+
+```json
+{
+  "inviteCode": "inv_…",
+  "slug": "my-team",
+  "displayName": "My Team",
+  "publicKey": { "kty": "EC", "crv": "P-256", "x": "…", "y": "…" }
+}
+```
+
+`publicKey` may also be an SPKI PEM string (`-----BEGIN PUBLIC KEY-----`).
+Submitted **private** keys (JWK with `d`/`p`/`q`…, or a PEM containing
+`PRIVATE KEY`) are rejected outright and never stored.
+
+Returns `201` with the same `{ account, jwtKeys, signing }` shape as
+`POST /admin/clients` — the `signing` block is the JWT-minting recipe. The
+account is created disabled and activated only once the invite is atomically
+consumed, so a mid-flight failure can never leave a usable orphan.
+
+Errors: `400` invalid input / reserved slug, `403` invalid/revoked/expired/
+exhausted code (checked **before** slug validation, so slug existence is not
+probeable without a valid code), `409` slug taken or redemption race lost,
+`413` body over 16 KB, `429` throttled (dedicated per-client budget:
+`SIGNUP_RATE_LIMIT_ATTEMPTS` failures per `SIGNUP_RATE_LIMIT_WINDOW_MS`,
+default 5 per 15 min, keyed by the same `TRUST_PROXY`-aware client identity
+as the auth limiter but never sharing its budget).
+
+### `GET /signup`
+
+The static signup page (same zero-build pattern as the admin panel). Default
+mode generates the keypair in the browser via WebCrypto — the private key
+never leaves the visitor's browser; paste mode accepts a public JWK or PEM.
+Served only when `SIGNUP_ENABLED=true`; `noindex`, CSP `'self'`-only.
+
 ## HTTP API
 
 ### `GET /health`

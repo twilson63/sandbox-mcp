@@ -36,6 +36,17 @@ export async function verifyApiKeySecret(secret: string, encodedHash: string): P
 export function apiKeyPrefix(secret: string): string {
   return secret.slice(0, Math.min(secret.length, 12));
 }
+
+const INVITE_CODE_PREFIX = 'inv_';
+
+/**
+ * Generate a self-serve signup invite code: `inv_` + 32 hex chars (128 bits).
+ * The `inv_` prefix keeps codes visually distinct from `smcp_` API keys.
+ * Stored scrypt-hashed via `hashApiKeySecret`, indexed by `apiKeyPrefix`.
+ */
+export function generateInviteCode(): string {
+  return `${INVITE_CODE_PREFIX}${randomBytes(16).toString('hex')}`;
+}
 // ─── JWT helpers (used by auth layer) ────────────────────────────────────────
 
 import type { JwtKeyRecord } from './types.js';

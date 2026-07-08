@@ -17,12 +17,24 @@ export type AccountStatus = z.infer<typeof accountStatusSchema>;
 export const keyStatusSchema = z.enum(['active', 'disabled', 'revoked']);
 export type KeyStatus = z.infer<typeof keyStatusSchema>;
 
+/**
+ * Provenance stamp for accounts created through the public signup flow (as
+ * opposed to operator-provisioned via /admin/clients). Optional so every
+ * pre-existing record still parses across all three store backends.
+ */
+export const accountSignupSchema = z.object({
+  inviteId: z.string().min(1),
+  redeemedAt: z.string().datetime(),
+});
+export type AccountSignup = z.infer<typeof accountSignupSchema>;
+
 export const managedAccountSchema = z.object({
   accountId: z.string().min(1),
   slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]$/, 'slug must be lowercase letters, digits, or hyphens'),
   displayName: z.string().min(1),
   status: accountStatusSchema,
   capabilities: capabilitySchema.default({}),
+  signup: accountSignupSchema.optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
@@ -76,11 +88,39 @@ export const jwtKeySchema = z.object({
 });
 export type JwtKeyRecord = z.infer<typeof jwtKeySchema>;
 
+// ─── Invite codes (self-serve signup gating) ─────────────────────────────────
+
+export const inviteStatusSchema = z.enum(['active', 'revoked']);
+export type InviteStatus = z.infer<typeof inviteStatusSchema>;
+
+/**
+ * An operator-minted invite code. The plaintext (`inv_` + 32 hex) is shown
+ * exactly once at creation; only the scrypt hash and a 12-char prefix (for
+ * indexed lookup, same pattern as managed API keys) are stored. "Exhausted"
+ * is derived (`redemptions >= maxRedemptions`), never a stored status.
+ */
+export const inviteCodeSchema = z.object({
+  inviteId: z.string().min(1),
+  codePrefix: z.string().min(1),
+  codeHash: z.string().min(1),
+  note: z.string().default(''),
+  status: inviteStatusSchema,
+  maxRedemptions: z.number().int().positive().default(1),
+  redemptions: z.number().int().min(0).default(0),
+  expiresAt: z.string().datetime().nullable().default(null),
+  capabilities: capabilitySchema.optional(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+  lastRedeemedAt: z.string().datetime().nullable().default(null),
+});
+export type InviteCodeRecord = z.infer<typeof inviteCodeSchema>;
+
 export const managedStoreSchema = z.object({
   version: z.union([z.literal(1), z.literal(2)]),
   accounts: z.array(managedAccountSchema).default([]),
   keys: z.array(managedApiKeySchema).default([]),
   jwtKeys: z.array(jwtKeySchema).default([]),
+  invites: z.array(inviteCodeSchema).default([]),
 });
 export type ManagedStoreFile = z.infer<typeof managedStoreSchema>;
 
@@ -89,6 +129,7 @@ export type CreateManagedAccountInput = {
   displayName: string;
   capabilities?: CapabilitySet;
   status?: AccountStatus;
+  signup?: AccountSignup;
 };
 
 export type UpdateManagedAccountInput = {
@@ -141,6 +182,27 @@ export type CreatedManagedJwtKey = {
   record: JwtKeyRecord;
 };
 
+export type CreateInviteCodeInput = {
+  note?: string;
+  maxRedemptions?: number;
+  expiresAt?: string | null;
+  capabilities?: CapabilitySet;
+};
+
+export type UpdateInviteCodeInput = {
+  note?: string;
+  status?: InviteStatus;
+};
+
+export type CreatedInviteCode = {
+  record: InviteCodeRecord;
+  plaintextCode: string;
+};
+
+export type RedeemInviteResult =
+  | { redeemed: true; record: InviteCodeRecord }
+  | { redeemed: false; reason: 'not_found' | 'revoked' | 'expired' | 'exhausted' };
+
 export function createManagedAccountRecord(input: CreateManagedAccountInput, now = new Date().toISOString()): ManagedAccount {
   return managedAccountSchema.parse({
     accountId: randomUUID(),
@@ -148,8 +210,36 @@ export function createManagedAccountRecord(input: CreateManagedAccountInput, now
     displayName: input.displayName,
     status: input.status ?? 'active',
     capabilities: input.capabilities ?? {},
+    signup: input.signup,
     createdAt: now,
     updatedAt: now,
+  });
+}
+
+/**
+ * Build an invite record from operator input. `codePrefix`/`codeHash` are
+ * supplied by the store (which generates the plaintext). `expiresAt` is
+ * normalized to full `toISOString()` precision so string comparison of
+ * timestamps (used by the atomic consume in the pg store) is chronologically
+ * correct — mixed precision ISO strings do not compare lexicographically.
+ */
+export function createInviteCodeRecord(
+  input: CreateInviteCodeInput & { codePrefix: string; codeHash: string },
+  now = new Date().toISOString(),
+): InviteCodeRecord {
+  return inviteCodeSchema.parse({
+    inviteId: randomUUID(),
+    codePrefix: input.codePrefix,
+    codeHash: input.codeHash,
+    note: input.note ?? '',
+    status: 'active',
+    maxRedemptions: input.maxRedemptions ?? 1,
+    redemptions: 0,
+    expiresAt: input.expiresAt ? new Date(input.expiresAt).toISOString() : null,
+    capabilities: input.capabilities,
+    createdAt: now,
+    updatedAt: now,
+    lastRedeemedAt: null,
   });
 }
 

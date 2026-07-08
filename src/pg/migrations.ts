@@ -117,6 +117,28 @@ export const MIGRATIONS: Migration[] = [
         ON sandbox_checkpoints (tenant_id, source_sandbox_name);
     `,
   },
+  {
+    id: '2026-07-08-invite-codes',
+    appliedSql: `
+      CREATE TABLE IF NOT EXISTS invite_codes (
+        invite_id        TEXT PRIMARY KEY,
+        code_prefix      TEXT NOT NULL,
+        code_hash        TEXT NOT NULL,
+        note             TEXT NOT NULL DEFAULT '',
+        status           TEXT NOT NULL,
+        max_redemptions  INTEGER NOT NULL DEFAULT 1,
+        redemptions      INTEGER NOT NULL DEFAULT 0,
+        expires_at       TEXT,
+        capabilities     JSONB,
+        created_at       TEXT NOT NULL,
+        updated_at       TEXT NOT NULL,
+        last_redeemed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_invite_codes_prefix ON invite_codes(code_prefix);
+
+      ALTER TABLE accounts ADD COLUMN IF NOT EXISTS signup JSONB;
+    `,
+  },
 
 ];
 

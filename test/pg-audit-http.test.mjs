@@ -129,3 +129,32 @@ test('audited request still succeeds when persistence would fail (fire-and-forge
   });
   assert.equal(res.status, 201, 'request must succeed despite audit persist failure');
 });
+test('invite audit actions persist to Postgres with targetType invite', async (t) => {
+  const { server, baseUrl, auditStore, db } = await startServerWithPgAudit();
+  t.after(() => server.close());
+  t.after(() => db.close());
+
+  const created = await fetch(`${baseUrl}/admin/invites`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer manage-secret', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note: 'audited invite' }),
+  });
+  assert.equal(created.status, 201);
+  const invite = await created.json();
+
+  const revoked = await fetch(`${baseUrl}/admin/invites/${invite.inviteId}/revoke`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer manage-secret' },
+  });
+  assert.equal(revoked.status, 200);
+
+  await tick();
+
+  const events = await auditStore.list(10);
+  const actions = events.map((event) => event.action);
+  assert.ok(actions.includes('invite.create'));
+  assert.ok(actions.includes('invite.revoke'));
+  const inviteEvents = events.filter((event) => event.targetType === 'invite');
+  assert.ok(inviteEvents.every((event) => event.targetId === invite.inviteId));
+  assert.ok(!JSON.stringify(events).includes(invite.plaintextCode), 'persisted audit rows must never carry the code');
+});

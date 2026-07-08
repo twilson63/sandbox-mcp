@@ -9,6 +9,9 @@ import { clientKey, resolveRateLimiterFromEnv, resolveTrustProxy, type AuthFailu
 import { ForbiddenError, requireScopes, type Scope } from './authorization.js';
 import { createMcpHttpHandler } from './httpMcp.js';
 import { createManagementApiHandler, type AuditEvent } from './managementApi.js';
+import { createSignupHandler, createSignupRateLimiterFromEnv, resolveSignupConfigFromEnv } from './signup.js';
+import { createSignupUiHandler } from './signupUi.js';
+import type { CapabilitySet } from '../management/types.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
 import {
@@ -41,6 +44,12 @@ export type HttpServerOptions = {
   healthProbe?: () => Promise<{ backend: string; ok: boolean; error?: string }>;
   /** Override the auth-failure rate limiter (tests). */
   rateLimiter?: AuthFailureRateLimiter;
+  /** Self-serve signup overrides (tests); defaults resolve from SIGNUP_* env. */
+  signup?: {
+    enabled?: boolean;
+    defaultCapabilities?: CapabilitySet;
+    rateLimiter?: AuthFailureRateLimiter;
+  };
 };
 
 class ServiceUnavailableError extends Error {}
@@ -77,6 +86,21 @@ export function createHttpServer(options: HttpServerOptions): Server {
     telemetry,
     logger,
     rateLimiter,
+    trustProxy,
+  });
+  const signupEnv = resolveSignupConfigFromEnv();
+  const signupEnabled = options.signup?.enabled ?? signupEnv.enabled;
+  const signupUiHandler = createSignupUiHandler();
+  const signupHandler = createSignupHandler({
+    enabled: signupEnabled,
+    defaultCapabilities: options.signup?.defaultCapabilities ?? signupEnv.defaultCapabilities,
+    store: options.managedIdentityStore,
+    onAuditEvent: options.onAuditEvent,
+    telemetry,
+    logger,
+    // Dedicated budget: signup failures must never lock a NAT-shared client
+    // out of data-plane/management auth, or vice versa.
+    rateLimiter: options.signup?.rateLimiter ?? createSignupRateLimiterFromEnv(),
     trustProxy,
   });
 
@@ -167,6 +191,19 @@ export function createHttpServer(options: HttpServerOptions): Server {
 
       if (url.pathname.startsWith('/management/') || url.pathname.startsWith('/admin/')) {
         if (await managementHandler(request, response)) return;
+      }
+
+      // Public signup: only ever claims /signup* and only when the flag is
+      // on; otherwise the request falls through to the ordinary 404 below
+      // (no auth wall involved, no store access). GET/HEAD serve the static
+      // page; POST (and 405s) go to the API handler.
+      if (url.pathname === '/signup' || url.pathname.startsWith('/signup/')) {
+        const method = request.method ?? 'GET';
+        if (signupEnabled && (method === 'GET' || method === 'HEAD')) {
+          signupUiHandler(method, url.pathname, response);
+          return;
+        }
+        if (await signupHandler(request, response)) return;
       }
 
       await handleRequest(request, response, routes, apiKeys, options.managedIdentityStore, telemetry, logger, maxBodyBytes, rateLimiter, trustProxy);

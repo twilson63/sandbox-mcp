@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import type { ManagedIdentityStore } from '../management/storage.js';
-import { capabilitySchema, jwtPublicKeySchema, type JwtKeyRecord, type ManagedAccount, type UpdateManagedAccountInput } from '../management/types.js';
+import { capabilitySchema, jwtPublicKeySchema, type InviteCodeRecord, type JwtKeyRecord, type ManagedAccount, type UpdateManagedAccountInput } from '../management/types.js';
 import { authenticateManagementKey } from './auth.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
 import { BadRequestError, DEFAULT_MANAGEMENT_MAX_BODY_BYTES, MAX_NAME_LENGTH, PayloadTooLargeError, readJsonBody, resolveMaxBodyBytes } from './validation.js';
@@ -10,11 +10,14 @@ import { clientKey, type AuthFailureRateLimiter } from './rateLimit.js';
 
 export type AuditEvent = {
   requestId: string;
-  actorType: 'management';
+  /** 'public' marks events originating from the unauthenticated signup flow. */
+  actorType: 'management' | 'public';
   action: string;
-  targetType: 'account' | 'api_key' | 'jwt_key';
+  targetType: 'account' | 'api_key' | 'jwt_key' | 'invite';
   targetId: string;
   timestamp: string;
+  /** Extra correlation fields (e.g. signup.redeem carries the accountId). Never secrets. */
+  meta?: Record<string, unknown>;
 };
 
 export type ManagementApiOptions = {
@@ -305,6 +308,52 @@ export function createManagementApiHandler(options: ManagementApiOptions) {
         return finish(200, updated, { mutation: true });
       }
 
+      // ─── Invite codes (self-serve signup gating) ─────────────────────────
+      // Available regardless of SIGNUP_ENABLED so operators can pre-mint codes
+      // before flipping the public flag on.
+
+      if (method === 'POST' && path === '/admin/invites') {
+        const created = await options.store.createInvite({
+          note: optionalString((body as any)?.note, 'note'),
+          maxRedemptions: optionalPositiveInt((body as any)?.maxRedemptions, 'maxRedemptions', 10_000),
+          expiresAt: optionalDatetime((body as any)?.expiresAt, 'expiresAt'),
+          capabilities: parseCapabilities((body as any)?.capabilities),
+        });
+        audit(options, { requestId, actorType: 'management', action: 'invite.create', targetType: 'invite', targetId: created.record.inviteId, timestamp: new Date().toISOString() });
+        // The plaintext code exists in a response exactly once — list/get only
+        // ever expose the prefix.
+        return finish(201, { ...formatInvite(created.record), plaintextCode: created.plaintextCode }, { mutation: true });
+      }
+
+      if (method === 'GET' && path === '/admin/invites') {
+        const invites = (await options.store.listInvites()).map(formatInvite);
+        return finish(200, { invites });
+      }
+
+      const inviteRevokeMatch = path.match(/^\/admin\/invites\/([^/]+)\/revoke$/);
+      if (method === 'POST' && inviteRevokeMatch) {
+        const inviteId = decodeURIComponent(inviteRevokeMatch[1]);
+        const updated = await options.store.updateInvite(inviteId, { status: 'revoked' });
+        if (!updated) {
+          sendJson(response, 404, { error: 'Invite not found' });
+          return true;
+        }
+        audit(options, { requestId, actorType: 'management', action: 'invite.revoke', targetType: 'invite', targetId: inviteId, timestamp: new Date().toISOString() });
+        return finish(200, formatInvite(updated), { mutation: true });
+      }
+
+      const inviteDeleteMatch = path.match(/^\/admin\/invites\/([^/]+)$/);
+      if (method === 'DELETE' && inviteDeleteMatch) {
+        const inviteId = decodeURIComponent(inviteDeleteMatch[1]);
+        const deleted = await options.store.deleteInvite(inviteId);
+        if (!deleted) {
+          sendJson(response, 404, { error: 'Invite not found' });
+          return true;
+        }
+        audit(options, { requestId, actorType: 'management', action: 'invite.delete', targetType: 'invite', targetId: inviteId, timestamp: new Date().toISOString() });
+        return finish(200, { ok: true, inviteId }, { mutation: true });
+      }
+
       const keyDeleteMatch = path.match(/^\/management\/keys\/([^/]+)$/);
       if (method === 'DELETE' && keyDeleteMatch) {
         const keyId = decodeURIComponent(keyDeleteMatch[1]);
@@ -348,10 +397,13 @@ function optionalStringArray(value: unknown): string[] | undefined {
   return value;
 }
 
-function optionalString(value: unknown): string | undefined {
+function optionalString(value: unknown, key = 'name'): string | undefined {
   if (value == null) return undefined;
   if (typeof value !== 'string' || !value.trim()) {
-    throw new BadRequestError('Request body field name must be a non-empty string');
+    throw new BadRequestError(`Request body field ${key} must be a non-empty string`);
+  }
+  if (value.length > MAX_NAME_LENGTH) {
+    throw new BadRequestError(`Request body field ${key} exceeds the ${MAX_NAME_LENGTH}-character limit`);
   }
   return value;
 }
@@ -385,7 +437,29 @@ function parsePublicKey(value: unknown) {
   }
 }
 
-function formatAdminClient(account: ManagedAccount, jwtKeys: JwtKeyRecord[]) {
+function optionalPositiveInt(value: unknown, key: string, max: number): number | undefined {
+  if (value == null) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) {
+    throw new BadRequestError(`Request body field ${key} must be an integer between 1 and ${max}`);
+  }
+  return value;
+}
+
+function optionalDatetime(value: unknown, key: string): string | undefined {
+  if (value == null) return undefined;
+  if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) {
+    throw new BadRequestError(`Request body field ${key} must be an ISO-8601 datetime string`);
+  }
+  return value;
+}
+
+/** Public shape of an invite: everything except the scrypt hash. */
+function formatInvite(record: InviteCodeRecord) {
+  const { codeHash: _codeHash, ...rest } = record;
+  return rest;
+}
+
+export function formatAdminClient(account: ManagedAccount, jwtKeys: JwtKeyRecord[]) {
   return {
     account,
     jwtKeys,

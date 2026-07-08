@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { PgPool } from '../pg/client.js';
 import { runMigrations } from '../pg/migrations.js';
 import type { ManagedIdentityStore } from './storage.js';
-import { apiKeyPrefix, generateApiKeySecret, hashApiKeySecret, verifyApiKeySecret } from './secrets.js';
+import { apiKeyPrefix, generateApiKeySecret, generateInviteCode, hashApiKeySecret, verifyApiKeySecret } from './secrets.js';
 import {
   createManagedAccountRecord,
   managedAccountSchema,
@@ -21,6 +21,13 @@ import {
   type UpdateManagedJwtKeyInput,
   createManagedJwtKeyRecord,
   jwtKeySchema,
+  createInviteCodeRecord,
+  inviteCodeSchema,
+  type CreateInviteCodeInput,
+  type CreatedInviteCode,
+  type InviteCodeRecord,
+  type RedeemInviteResult,
+  type UpdateInviteCodeInput,
 } from './types.js';
 
 export type PgManagedIdentityStoreOptions = {
@@ -84,9 +91,9 @@ export class PgManagedIdentityStore implements ManagedIdentityStore {
         throw new Error(`Account slug already exists: ${account.slug}`);
       }
       await conn.query(
-        `INSERT INTO accounts (account_id, slug, display_name, status, capabilities, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [account.accountId, account.slug, account.displayName, account.status, account.capabilities, account.createdAt, account.updatedAt],
+        `INSERT INTO accounts (account_id, slug, display_name, status, capabilities, signup, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [account.accountId, account.slug, account.displayName, account.status, account.capabilities, account.signup ?? null, account.createdAt, account.updatedAt],
       );
       await conn.query('COMMIT');
       return account;
@@ -358,15 +365,16 @@ export class PgManagedIdentityStore implements ManagedIdentityStore {
       await conn.query('BEGIN');
       for (const account of records.accounts) {
         await conn.query(
-          `INSERT INTO accounts (account_id, slug, display_name, status, capabilities, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+          `INSERT INTO accounts (account_id, slug, display_name, status, capabilities, signup, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
            ON CONFLICT (account_id) DO UPDATE SET
              slug = EXCLUDED.slug,
              display_name = EXCLUDED.display_name,
              status = EXCLUDED.status,
              capabilities = EXCLUDED.capabilities,
+             signup = EXCLUDED.signup,
              updated_at = EXCLUDED.updated_at`,
-          [account.accountId, account.slug, account.displayName, account.status, account.capabilities, account.createdAt, account.updatedAt],
+          [account.accountId, account.slug, account.displayName, account.status, account.capabilities, account.signup ?? null, account.createdAt, account.updatedAt],
         );
       }
       for (const key of records.keys) {
@@ -569,6 +577,128 @@ export class PgManagedIdentityStore implements ManagedIdentityStore {
   async getJwtKeyByKeyId(keyId: string): Promise<JwtKeyRecord | null> {
     return this.getJwtKey(keyId);
   }
+
+  // ─── Invite code methods ───────────────────────────────────────────────────
+
+  async createInvite(input: CreateInviteCodeInput): Promise<CreatedInviteCode> {
+    await this.ensureReady();
+    const plaintextCode = generateInviteCode();
+    const record = createInviteCodeRecord({
+      ...input,
+      codePrefix: apiKeyPrefix(plaintextCode),
+      codeHash: hashApiKeySecret(plaintextCode),
+    });
+
+    await this.pool.query(
+      `INSERT INTO invite_codes
+         (invite_id, code_prefix, code_hash, note, status, max_redemptions, redemptions, expires_at, capabilities, created_at, updated_at, last_redeemed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL)`,
+      [
+        record.inviteId,
+        record.codePrefix,
+        record.codeHash,
+        record.note,
+        record.status,
+        record.maxRedemptions,
+        record.redemptions,
+        record.expiresAt,
+        record.capabilities ?? null,
+        record.createdAt,
+        record.updatedAt,
+      ],
+    );
+    return { record, plaintextCode };
+  }
+
+  async getInvite(inviteId: string): Promise<InviteCodeRecord | null> {
+    await this.ensureReady();
+    const result = await this.pool.query<InviteRow>(`SELECT * FROM invite_codes WHERE invite_id = $1`, [inviteId]);
+    return result.rows[0] ? mapInvite(result.rows[0]) : null;
+  }
+
+  async listInvites(): Promise<InviteCodeRecord[]> {
+    await this.ensureReady();
+    const result = await this.pool.query<InviteRow>(`SELECT * FROM invite_codes ORDER BY created_at, invite_id`);
+    return result.rows.map(mapInvite);
+  }
+
+  async getInviteByCodePrefix(prefix: string): Promise<InviteCodeRecord[]> {
+    await this.ensureReady();
+    if (!prefix) return [];
+    const escaped = prefix.replace(/[%_\\]/g, (c) => `\\${c}`);
+    const result = await this.pool.query<InviteRow>(
+      `SELECT * FROM invite_codes WHERE code_prefix LIKE $1 ESCAPE '\\' ORDER BY invite_id`,
+      [`${escaped}%`],
+    );
+    return result.rows.map(mapInvite);
+  }
+
+  async updateInvite(inviteId: string, patch: UpdateInviteCodeInput): Promise<InviteCodeRecord | null> {
+    await this.ensureReady();
+    const conn = await this.pool.connect();
+    try {
+      await conn.query('BEGIN');
+      const current = await conn.query<InviteRow>(`SELECT * FROM invite_codes WHERE invite_id = $1 FOR UPDATE`, [inviteId]);
+      if (current.rows.length === 0) {
+        await conn.query('ROLLBACK');
+        return null;
+      }
+      const updated = inviteCodeSchema.parse({
+        ...mapInvite(current.rows[0]),
+        ...patch,
+        updatedAt: nextTimestamp(mapInvite(current.rows[0]).updatedAt),
+      });
+      await conn.query(
+        `UPDATE invite_codes SET note = $2, status = $3, updated_at = $4 WHERE invite_id = $1`,
+        [inviteId, updated.note, updated.status, updated.updatedAt],
+      );
+      await conn.query('COMMIT');
+      return updated;
+    } catch (error) {
+      await safeRollback(conn);
+      throw error;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async deleteInvite(inviteId: string): Promise<boolean> {
+    await this.ensureReady();
+    const result = await this.pool.query<{ invite_id: string }>(
+      `DELETE FROM invite_codes WHERE invite_id = $1 RETURNING invite_id`,
+      [inviteId],
+    );
+    return result.rows.length > 0;
+  }
+
+  async redeemInvite(inviteId: string, now = new Date().toISOString()): Promise<RedeemInviteResult> {
+    await this.ensureReady();
+    // Single conditional UPDATE = the atomic consume: status, expiry, and the
+    // redemption count are all re-checked inside the statement, so concurrent
+    // redeems across replicas can never exceed max_redemptions. Timestamps are
+    // full-precision toISOString() (normalized at record creation), so text
+    // comparison is chronologically correct.
+    const result = await this.pool.query<InviteRow>(
+      `UPDATE invite_codes
+         SET redemptions = redemptions + 1, last_redeemed_at = $2, updated_at = $2
+       WHERE invite_id = $1
+         AND status = 'active'
+         AND redemptions < max_redemptions
+         AND (expires_at IS NULL OR expires_at > $2)
+       RETURNING *`,
+      [inviteId, now],
+    );
+    if (result.rows.length > 0) {
+      return { redeemed: true, record: mapInvite(result.rows[0]) };
+    }
+
+    const current = await this.pool.query<InviteRow>(`SELECT * FROM invite_codes WHERE invite_id = $1`, [inviteId]);
+    if (current.rows.length === 0) return { redeemed: false, reason: 'not_found' };
+    const invite = mapInvite(current.rows[0]);
+    if (invite.status !== 'active') return { redeemed: false, reason: 'revoked' };
+    if (invite.expiresAt && invite.expiresAt <= now) return { redeemed: false, reason: 'expired' };
+    return { redeemed: false, reason: 'exhausted' };
+  }
 }
 
 type AccountRow = {
@@ -577,6 +707,7 @@ type AccountRow = {
   display_name: string;
   status: string;
   capabilities: Record<string, unknown>;
+  signup?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 };
@@ -602,6 +733,7 @@ function mapAccount(row: AccountRow): ManagedAccount {
     displayName: row.display_name,
     status: row.status,
     capabilities: row.capabilities ?? {},
+    signup: row.signup ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   });
@@ -620,6 +752,38 @@ function mapKey(row: KeyRow): ManagedApiKeyRecord {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastUsedAt: row.last_used_at ?? null,
+  });
+}
+
+type InviteRow = {
+  invite_id: string;
+  code_prefix: string;
+  code_hash: string;
+  note: string;
+  status: string;
+  max_redemptions: number;
+  redemptions: number;
+  expires_at: string | null;
+  capabilities: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+  last_redeemed_at: string | null;
+};
+
+function mapInvite(row: InviteRow): InviteCodeRecord {
+  return inviteCodeSchema.parse({
+    inviteId: row.invite_id,
+    codePrefix: row.code_prefix,
+    codeHash: row.code_hash,
+    note: row.note ?? '',
+    status: row.status,
+    maxRedemptions: row.max_redemptions,
+    redemptions: row.redemptions,
+    expiresAt: row.expires_at ?? null,
+    capabilities: row.capabilities ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastRedeemedAt: row.last_redeemed_at ?? null,
   });
 }
 

@@ -1,0 +1,100 @@
+<meta charset="utf-8">
+<title>PRD — Self-Serve Signup with Invite Codes</title>
+<style>
+  body { font: 15px/1.55 -apple-system, "Segoe UI", sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: #1a1d21; }
+  @media (prefers-color-scheme: dark) { body { background: #16181c; color: #d7dae0; } th { background: #22252a; } code, pre { background: #22252a; } td, th { border-color: #3a3e45 !important; } .chip { filter: brightness(1.2); } }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ccc4; padding-bottom: .3rem; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; } th, td { border: 1px solid #ccc; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  code, pre { background: #f2f3f5; border-radius: 4px; padding: .1rem .3rem; font-size: .88em; } pre { padding: .6rem; overflow-x: auto; }
+  .chip { display: inline-block; border-radius: 10px; padding: .05rem .55rem; font-size: .78em; font-weight: 600; background: #e7f0e7; color: #205020; }
+  .warn { background: #fdf3e3; color: #7a5010; }
+  li { margin: .2rem 0; }
+</style>
+
+<h1>PRD — Self-Serve Signup with Invite Codes</h1>
+<p><strong>Task slug:</strong> <code>self-serve-signup</code> · <strong>Branch:</strong> <code>feat/self-serve-signup</code> · <strong>Date:</strong> 2026-07-08 · <strong>Companion:</strong> <a href="self-serve-signup-progress.html">progress log</a>, <code>docs/self-serve-signup-handoff.md</code></p>
+<p><strong>Summary:</strong> Add a gated self-serve account-creation path: an operator mints <em>invite codes</em> in the admin panel; a user redeems a code at a new public <code>POST /signup</code> endpoint (or its minimal static web page), picks a slug, and registers an ES256 <em>public</em> key. Redemption atomically consumes the invite and yields a <code>ManagedAccount</code> + <code>JwtKeyRecord</code> (created disabled, activated only once the invite is consumed), after which the user mints their own JWTs on the fully existing auth rails. Billing is explicitly deferred; the only forward hook is a provenance field.</p>
+
+<h2>Definition (project-specific)</h2>
+<p>Today accounts exist only via the operator-authenticated control plane (<code>POST /admin/clients</code>, behind <code>ADMIN_TOKEN</code>). This feature adds a <strong>second, invite-gated creation path</strong> producing the exact same pair the admin flow produces (active account + ES256 public JWK), on the same store, verified by the same <code>authenticateJwtToken</code> (<code>iss</code>=slug, <code>sub</code>=accountId, <code>kid</code>=keyId), quota-limited by the same capabilities enforcement in <code>daytonaProvider.ts</code>.</p>
+<p><strong>Invariant to protect:</strong> <code>POST /signup</code> is the <em>first unauthenticated mutating route</em> on this server. Nothing else in the security posture may change (management bearer wall, adminUI-before-auth-wall dispatch ordering, rate-limit buckets, body caps), and with the feature flag off the server behaves exactly as today.</p>
+<p><strong>What this is not:</strong> not billing, not email verification, not OAuth/SSO, not password auth, not self-serve account management post-signup, not CAPTCHA, not distributed rate limiting, no stdio-mode changes.</p>
+
+<h2>Decided design (planner-resolved; user decisions: invite codes, API + web page)</h2>
+<table>
+  <tr><th>Area</th><th>Decision</th></tr>
+  <tr><td>Code format &amp; storage</td><td><code>inv_</code> + 32 hex (128-bit crypto-random). Stored <strong>scrypt-hashed</strong> with <code>codePrefix</code> (first 12 chars) index — same pattern as managed API keys (<code>src/management/secrets.ts</code>). Plaintext shown once at creation.</td></tr>
+  <tr><td>Invite record</td><td><code>inviteId</code>, <code>codePrefix</code>, <code>codeHash</code>, <code>note</code>, <code>status: active|revoked</code>, <code>maxRedemptions</code> (default <strong>1</strong>), <code>redemptions</code>, <code>expiresAt?</code>, <code>capabilities?</code> (per-invite override), timestamps, <code>lastRedeemedAt</code>. "Exhausted" is derived, not stored.</td></tr>
+  <tr><td>Provenance</td><td>Optional <code>signup?: { inviteId, redeemedAt }</code> on <code>managedAccountSchema</code> (optional ⇒ old records parse everywhere). Future billing hook.</td></tr>
+  <tr><td>Signup contract</td><td>One atomic <code>POST /signup</code>: <code>{ inviteCode, slug, displayName, publicKey }</code> → 201 <code>{ account, jwtKey, signing }</code> (reuse <code>formatAdminClient</code> shape). <strong>Invite validated before slug</strong> ⇒ no tenant-enumeration oracle. No slug-check endpoint.</td></tr>
+  <tr><td>Slug rules</td><td>Existing slug regex + <code>RESERVED_SLUGS</code>: default, admin, management, signup, mcp, health, metrics, sandbox, api, system, operator, root.</td></tr>
+  <tr><td>Public key rules</td><td>ES256 public JWK (kty=EC, crv=P-256) or SPKI PEM (jose <code>importSPKI</code>). <strong>Private-key rejection on raw input before zod</strong> (reject <code>d/p/q/dp/dq/qi</code> fields and PEMs containing <code>PRIVATE KEY</code>) — the stripping zod schema would otherwise silently launder a pasted private key. Rejection message states nothing was stored + advise regenerating. Round-trip import at signup so bad coordinates fail here, not at first JWT auth.</td></tr>
+  <tr><td>Atomicity &amp; orphan safety</td><td>validate invite → <code>createAccount</code> with <strong><code>status:'disabled'</code></strong> → <code>createJwtKey</code> → <code>redeemInvite</code> (atomic conditional consume that <em>re-checks</em> <code>status='active'</code>, expiry, and <code>redemptions &lt; maxRedemptions</code> inside the operation: pg conditional UPDATE…RETURNING; LMDB txn; file in-process serialization) → flip account to <code>active</code> → return creds. A crash at any earlier point leaves only a <strong>disabled</strong> account (inert: auth requires <code>status==='active'</code>), never a usable orphan. Lost redemption race ⇒ compensating <code>deleteAccount</code> + 409; if the compensating delete itself fails, emit structured log + <code>signup.orphan</code> audit event so operators can reap. Residual (documented): crash after redeem but before response consumes the code without delivering creds — operator re-issues an invite.</td></tr>
+  <tr><td>Default capabilities</td><td><code>{ maxSandboxes: 1, maxCheckpoints: 3, persistenceAllowed: false, customImagesAllowed: false }</code>; precedence constant &lt; env <code>SIGNUP_DEFAULT_CAPABILITIES</code> (JSON, validated at boot) &lt; invite <code>capabilities</code>.</td></tr>
+  <tr><td>Admin surface</td><td><code>POST /admin/invites</code> (plaintext once), <code>GET /admin/invites</code>, <code>POST /admin/invites/:id/revoke</code>, <code>DELETE /admin/invites/:id</code> — existing bearer, idioms, 256 KB cap. Audit: <code>invite.create/revoke/delete</code>, <code>signup.redeem</code>; <code>targetType:'invite'</code>, <code>actorType:'public'</code>. <strong>Invite admin works with flag off</strong> (pre-mint before launch).</td></tr>
+  <tr><td>Public page</td><td><code>src/server/signupUi/</code> + <code>signupUi.ts</code>, structural clone of adminUi (cached assets, same headers, CSP <code>'self'</code>, <code>X-Robots-Tag: noindex</code>). Default mode: <strong>generate keypair in browser</strong> (WebCrypto P-256; private key downloadable, never leaves browser); secondary paste mode (JWK/PEM). Success screen renders JWT minting recipe. Must be added to <code>scripts/copy-assets.mjs</code>.</td></tr>
+  <tr><td>Rate limiting</td><td><strong>Dedicated limiter instance</strong> (never the auth-failure bucket — no cross-contamination): default 5 failures / 15 min per client, env-tunable (<code>SIGNUP_RATE_LIMIT_ATTEMPTS</code>, <code>SIGNUP_RATE_LIMIT_WINDOW_MS</code>). <strong>Client identity MUST reuse <code>clientKey(request, trustProxy)</code> + <code>resolveTrustProxy</code></strong> (<code>src/server/rateLimit.ts</code>) — never raw <code>socket.remoteAddress</code>, which behind the Render proxy would collapse all clients into one bucket (global signup DoS via 5 bad requests). <strong>Budget consumption:</strong> every 4xx outcome (bad code, revoked/expired/exhausted, malformed JSON, oversized body, invalid key, bad slug) consumes one failure; throttled requests perform no scrypt and no store reads. Limiter checked before scrypt; prefix index means unmatched codes never reach scrypt. 16 KB body cap. Telemetry counters on /metrics. Failures logged by reason category only — never the submitted code/key.</td></tr>
+  <tr><td>Routes &amp; methods</td><td>Page: <code>GET /signup</code> (+ <code>GET /signup/app.js</code>, <code>/signup/style.css</code>). API: <code>POST /signup</code>. Flag on: other methods on <code>/signup</code> ⇒ 405. Flag off: all <code>/signup*</code> ⇒ 404. Both states covered in the dispatch-ordering test matrix.</td></tr>
+  <tr><td>Prefix lookup</td><td><code>getInviteByCodePrefix(prefix): Promise&lt;InviteCodeRecord[]&gt;</code> — plural, mirroring <code>getKeyByPrefix</code>: a 12-char prefix (<code>inv_</code>+8 hex ≈ 32 bits) can collide; scrypt-verify against all matches.</td></tr>
+  <tr><td>Input bounds</td><td><code>displayName</code> capped at <code>MAX_NAME_LENGTH</code> (256, <code>src/server/validation.ts</code>) — it is attacker-supplied for the first time and renders in the admin panel (which must keep its <code>textContent</code>-only rendering convention).</td></tr>
+  <tr><td>Feature flag</td><td><code>SIGNUP_ENABLED</code>, <strong>default off</strong>: endpoint + page 404 with <em>zero store access</em>. Flag on without identity store ⇒ 503, matching management API.</td></tr>
+</table>
+
+<h2>Plan — steps, acceptance criteria, evidence</h2>
+<table>
+  <tr><th>#</th><th>Step</th><th>Acceptance criteria</th><th>Evidence required</th></tr>
+  <tr><td>1</td><td><strong>Domain model + stores + pg migration.</strong> <code>types.ts</code>, <code>storage.ts</code> (+ <code>createInvite/getInvite/listInvites/getInviteByCodePrefix/updateInvite/deleteInvite/redeemInvite</code>), file/lmdb/pg stores, migration <code>2026-07-08-invite-codes</code> (+ <code>accounts.signup</code> JSONB).</td><td>Invite CRUD + atomic <code>redeemInvite</code> (consume-once, expiry, revoked, exhausted; concurrency never exceeds maxRedemptions) pass extended conformance suite on <em>all three backends</em>; pre-feature file JSON + pg schema load/migrate cleanly; migration idempotent (runs twice).</td><td><code>npm test</code> green; new conformance test names + per-backend confirmation in progress log; idempotency test output.</td></tr>
+  <tr><td>2</td><td><strong>Invite management API + audit.</strong> Routes in <code>managementApi.ts</code>; <code>AuditEvent</code> extended.</td><td>Plaintext returned exactly once (list/get expose prefix only); revoke blocks redemption; 401 without bearer; shares existing management rate-limit bucket; audit events for create/revoke/delete; 256 KB cap; works with flag off.</td><td>New <code>test/invite-management.test.mjs</code> green; pg-audit assertion for new actions.</td></tr>
+  <tr><td>3</td><td><strong>Public signup endpoint</strong> (security-critical). <code>src/server/signup.ts</code>, dispatch in <code>httpServer.ts</code>, env plumbing, telemetry.</td><td>(a) flag off ⇒ 404 with zero store calls (store spy); (b) happy path 201 and account immediately usable — E2E: sign JWT with generated key, call <code>GET /sandbox/status</code>; (c) private JWK/PEM rejected with "not stored" message, nothing persisted; (d) reserved/duplicate slug 409/400 only after valid code; (e) limiter throttles with <code>Retry-After</code>; signup failures do <em>not</em> consume auth-failure budget (regression); (f) dispatch-ordering regression extended — /signup never shadows /admin/* or /management/*; (g) concurrent double-redeem of single-use code ⇒ exactly one account; (h) <code>signup.redeem</code> audit carries inviteId+accountId, never the code; (i) with <code>TRUST_PROXY=true</code>, two distinct rightmost-XFF identities get independent limiter budgets (and are collapsed when off); (j) account is <code>disabled</code> until redemption succeeds — a simulated failure between <code>createJwtKey</code> and <code>redeemInvite</code> leaves a disabled account that fails JWT auth, and compensating-delete failure emits the <code>signup.orphan</code> audit + structured log; (k) non-POST/GET methods on <code>/signup</code> ⇒ 405 when enabled; <code>displayName</code> &gt; 256 chars rejected.</td><td><code>test/signup.test.mjs</code> + <code>test/signup-auth-boundary.test.mjs</code> green; full <code>npm test</code> green; progress log checks off (a)–(k) individually by test name.</td></tr>
+  <tr><td>4</td><td><strong>Admin panel UI</strong> — invites card + account provenance badge.</td><td>Create/list/revoke with one-time code reveal + copy; provenance badge on self-signup accounts; no inline script/style (CSP <code>'self'</code> assertions in <code>test/admin-ui.test.mjs</code> stay green); no secrets in assets; all attacker-suppliable strings (displayName, slug, invite note) rendered via <code>textContent</code>/<code>el()</code> only — no HTML injection path.</td><td><code>admin-ui.test.mjs</code> green; DOM assertion or screenshot noted in progress log. <em>Taste:</em> "shown once — copy it now"; revoke confirm names the invite note; explanatory empty states.</td></tr>
+  <tr><td>5</td><td><strong>Public signup page.</strong> <code>signupUi/</code>, <code>signupUi.ts</code>, dispatch, <code>copy-assets.mjs</code>, <code>test/signup-ui.test.mjs</code>.</td><td>Served only when flag on; identical security-header set to adminUi; dist contains assets (test asserts against <code>dist/</code>); keygen mode produces JWK the API accepts + private-key download; paste mode accepts JWK and PEM; success screen shows minting recipe.</td><td>New test file green; scripted E2E via <code>scripts/signup-smoke.mjs</code> (boot → page → signup → mint JWT → /sandbox/status). <em>Taste:</em> calm, specific copy ("Your private key stays in this browser…"); actionable errors; zero-build; visual kinship with admin panel.</td></tr>
+  <tr><td>6</td><td><strong>Docs + smoke + final validation.</strong> <code>API_REFERENCE.md</code>, <code>README.md</code>, <code>scripts/signup-smoke.mjs</code>, <code>package.json</code>.</td><td>Docs cover public contract, invite admin, env flags, capability precedence, rate-limit/replica caveats, private-key policy; smoke passes on file + lmdb backends (pg via pglite where feasible, else documented).</td><td><code>npm run build &amp;&amp; npm test &amp;&amp; npm run lint</code> green; smoke output in progress log; <code>/security-review</code> + <code>/code-review</code> run with every finding dispositioned.</td></tr>
+</table>
+
+<h2>Validation commands</h2>
+<pre>npm run build
+npm test          # builds, then node --test test/*.test.mjs
+npm run lint
+node --test test/signup*.test.mjs test/invite-management.test.mjs   # targeted, after build</pre>
+
+<h2>Security &amp; privacy constraints</h2>
+<ul>
+  <li>Flag-off = byte-for-byte current behavior; zero store access on /signup paths.</li>
+  <li>Codes hashed at rest (scrypt), 128-bit entropy, prefix-indexed; limiter checked pre-scrypt; dedicated failure budget (never shared with auth-failure bucket).</li>
+  <li>Private key material must never be stored, logged, or echoed; rejection happens on raw input before any stripping parser.</li>
+  <li>Invite-before-slug validation ordering (no tenant enumeration). Audit records inviteId/accountId, never codes/keys. Failure logs carry reason categories only.</li>
+  <li>Dispatch ordering pinned by regression test; adminUi/management walls untouched. Body cap 16 KB on /signup. Page is noindex, no-store, CSP 'self'.</li>
+  <li>Per-replica limiter caveat documented (existing property of this codebase).</li>
+</ul>
+
+<h2>Assumptions &amp; accepted residual risks</h2>
+<ul>
+  <li>Per-replica, in-memory rate limiting is accepted (existing codebase property); N replicas multiply the failure budget — moot against 128-bit code entropy.</li>
+  <li>Prefix-index timing distinguishes prefix-hit from prefix-miss on code lookup — accepted at 128-bit entropy + limiter; noted here deliberately.</li>
+  <li>File-backend <code>redeemInvite</code> atomicity is per-process only; multi-process file backend could over-issue — extend the existing README single-replica caveat to invites. pg is the multi-replica backend.</li>
+  <li>Crash after <code>redeemInvite</code> but before the response consumes a redemption without delivering creds — operator re-issues an invite (documented in README runbook).</li>
+  <li>pg conformance/smoke runs via pglite where feasible; if not feasible, documented as a gap in the progress log.</li>
+  <li>No Content-Type enforcement on the JSON body (harmless here: no cookies/ambient credentials, so CSRF-style delivery gains nothing).</li>
+</ul>
+
+<h2>LLM-as-judge rubric</h2>
+<table>
+  <tr><th>Area</th><th>Judgment required</th></tr>
+  <tr><td>Correctness</td><td>Redemption atomicity (never over-issues), key validation, immediate JWT usability, no regressions to existing auth/routes.</td></tr>
+  <tr><td>Acceptance coverage</td><td>Every criterion above evidenced by a named test or logged artifact.</td></tr>
+  <tr><td>Security/privacy</td><td>Flag-off isolation, hashed codes, private-key rejection, limiter separation, no secret leakage in logs/audit/assets.</td></tr>
+  <tr><td>Simplicity</td><td>Follows existing idioms (store interface, zod, adminUi clone, audit); no new deps/frameworks.</td></tr>
+  <tr><td>Taste (score 1–5)</td><td>Signup page copy/UX, error messages, invite panel ergonomics. &lt;4 triggers repair.</td></tr>
+  <tr><td>Originality (score 1–5)</td><td>Not cookie-cutter; consistent with project voice. &lt;4 triggers repair.</td></tr>
+  <tr><td>Maintainability</td><td>Three-backend parity, conformance-tested; future billing hook is one optional field, not scaffolding.</td></tr>
+  <tr><td>Validation</td><td>Full suite + lint + smoke + review skills run and dispositioned.</td></tr>
+</table>
+
+<h2>Final acceptance</h2>
+<ul>
+  <li>All step criteria pass with evidence in the <a href="self-serve-signup-progress.html">progress log</a>.</li>
+  <li><code>npm run build</code>, <code>npm test</code>, <code>npm run lint</code> green.</li>
+  <li>Flag-off attestation: existing deployments see zero behavior change (backed by step 3(a) and step 5 tests).</li>
+  <li>End-to-end proof: invite minted → code redeemed via web page keygen → JWT minted → sandbox route authorized.</li>
+  <li>Security review + code review findings addressed or explicitly dispositioned.</li>
+</ul>

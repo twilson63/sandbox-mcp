@@ -10,6 +10,11 @@ import type {
   CreateManagedJwtKeyInput,
   CreatedManagedJwtKey,
   UpdateManagedJwtKeyInput,
+  CreateInviteCodeInput,
+  CreatedInviteCode,
+  InviteCodeRecord,
+  RedeemInviteResult,
+  UpdateInviteCodeInput,
 } from './types.js';
 
 export interface ManagedIdentityStore {
@@ -44,4 +49,26 @@ export interface ManagedIdentityStore {
   updateJwtKey(keyId: string, patch: UpdateManagedJwtKeyInput): Promise<JwtKeyRecord | null>;
   deleteJwtKey(keyId: string): Promise<boolean>;
   getJwtKeyByKeyId(keyId: string): Promise<JwtKeyRecord | null>;
+
+  // ─── Invite codes (self-serve signup) ──────────────────────────────────────
+
+  /** Mint an invite. The plaintext code is returned exactly once. */
+  createInvite(input: CreateInviteCodeInput): Promise<CreatedInviteCode>;
+  getInvite(inviteId: string): Promise<InviteCodeRecord | null>;
+  listInvites(): Promise<InviteCodeRecord[]>;
+  /**
+   * Return all invites whose stored `codePrefix` starts with `prefix` — plural
+   * like `getKeyByPrefix`: a 12-char prefix (`inv_` + 8 hex ≈ 32 bits) can
+   * collide, so callers scrypt-verify against every candidate.
+   */
+  getInviteByCodePrefix(prefix: string): Promise<InviteCodeRecord[]>;
+  updateInvite(inviteId: string, patch: UpdateInviteCodeInput): Promise<InviteCodeRecord | null>;
+  deleteInvite(inviteId: string): Promise<boolean>;
+  /**
+   * Atomically consume one redemption. Re-checks `status='active'`, expiry,
+   * and `redemptions < maxRedemptions` INSIDE the atomic operation so a
+   * concurrent revoke or competing redeem can never over-issue. Returns the
+   * failure reason so the signup handler can map it to a response.
+   */
+  redeemInvite(inviteId: string, now?: string): Promise<RedeemInviteResult>;
 }

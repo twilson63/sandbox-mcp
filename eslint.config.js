@@ -19,12 +19,12 @@ export default tseslint.config(
     },
   },
   {
-    files: ['src/server/adminUi/*.js'],
+    files: ['src/server/adminUi/*.js', 'src/server/signupUi/*.js'],
     languageOptions: {
       globals: {
         document: 'readonly', window: 'readonly', sessionStorage: 'readonly',
         fetch: 'readonly', navigator: 'readonly', setTimeout: 'readonly',
-        crypto: 'readonly', URL: 'readonly',
+        crypto: 'readonly', URL: 'readonly', Blob: 'readonly',
       },
     },
   },

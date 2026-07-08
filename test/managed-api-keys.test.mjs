@@ -102,6 +102,37 @@ test('FileManagedIdentityStore: recovers from malformed persisted state by reset
   assert.equal(Array.isArray(persisted.keys), true);
 });
 
+test('FileManagedIdentityStore: pre-invite-feature files load cleanly and invite plaintext is never persisted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-managed-'));
+  const filePath = join(dir, 'managed.json');
+  // A store file written before the invites feature existed: no `invites` key.
+  writeFileSync(filePath, JSON.stringify({
+    version: 2,
+    accounts: [{
+      accountId: 'acct-legacy',
+      slug: 'legacy-team',
+      displayName: 'Legacy Team',
+      status: 'active',
+      capabilities: {},
+      createdAt: '2026-05-01T00:00:00.000Z',
+      updatedAt: '2026-05-01T00:00:00.000Z',
+    }],
+    keys: [],
+    jwtKeys: [],
+  }));
+
+  const store = new FileManagedIdentityStore({ filePath });
+  assert.equal((await store.getAccountBySlug('legacy-team'))?.accountId, 'acct-legacy');
+  assert.deepEqual(await store.listInvites(), []);
+
+  const created = await store.createInvite({ note: 'first invite on legacy file' });
+  const raw = readFileSync(filePath, 'utf8');
+  assert.ok(!raw.includes(created.plaintextCode));
+  assert.ok(raw.includes(created.record.codeHash));
+  // Legacy account untouched by the write.
+  assert.equal((await store.getAccountBySlug('legacy-team'))?.accountId, 'acct-legacy');
+});
+
 // Register the shared conformance suite for the File adapter.
 function makeFileStore() {
   const dir = mkdtempSync(join(tmpdir(), 'sandbox-mcp-managed-conf-'));

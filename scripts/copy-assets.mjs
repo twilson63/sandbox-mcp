@@ -1,10 +1,13 @@
-// tsc compiles only *.ts; static admin-panel assets must travel to dist/
-// alongside the compiled server so `new URL('./adminUi/...', import.meta.url)`
-// resolves identically under dev (tsx, from src/) and production (dist/).
+// tsc compiles only *.ts; static assets (admin panel, signup page) must
+// travel to dist/ alongside the compiled server so
+// `new URL('./adminUi/...', import.meta.url)` resolves identically under dev
+// (tsx, from src/) and production (dist/).
 import { cpSync } from 'node:fs';
 
-cpSync(
-  new URL('../src/server/adminUi/', import.meta.url),
-  new URL('../dist/server/adminUi/', import.meta.url),
-  { recursive: true },
-);
+for (const dir of ['adminUi', 'signupUi']) {
+  cpSync(
+    new URL(`../src/server/${dir}/`, import.meta.url),
+    new URL(`../dist/server/${dir}/`, import.meta.url),
+    { recursive: true },
+  );
+}

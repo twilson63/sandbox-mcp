@@ -187,6 +187,47 @@ API keys, and hand off credentials from a one-time screen (secret + ready-made
   every data call goes to `/management/*`, which enforces the bearer. The
   panel 404s when no management key is configured.
 
+### Self-serve signup (invite codes)
+
+Off by default. With `SIGNUP_ENABLED=true`, a public signup page + JSON API
+are served at **`/signup`**: a visitor redeems an operator-minted invite code,
+picks a slug, and registers an ES256 public key — by default generated in
+their browser with WebCrypto, so the private key never touches the server.
+They then mint their own short-lived JWTs on the existing auth rails.
+
+Operator runbook:
+
+1. **Mint** — admin panel → Invites → "Mint invite" (or `POST /admin/invites`).
+   Codes are single-use unless you raise `maxRedemptions`; optional expiry and
+   per-invite capability overrides. The plaintext (`inv_…`) is shown once;
+   the server stores a scrypt hash. Invite admin works while signup is off,
+   so you can pre-mint before flipping the flag.
+2. **Distribute** — copy the ready-made invitation message from the mint
+   screen (it includes the `/signup` URL and the code).
+3. **Revoke** — Invites list → Revoke; in-flight redemptions lose the race
+   atomically. Self-signup accounts carry a provenance badge in the panel.
+
+Security notes:
+
+- New accounts get conservative defaults (`maxSandboxes: 1`,
+  `maxCheckpoints: 3`, no persistence, no custom images); override globally
+  with `SIGNUP_DEFAULT_CAPABILITIES` (JSON, validated at boot) or per-invite.
+- Signup has its **own** per-client failure budget (5 per 15 min by default)
+  keyed with the same `TRUST_PROXY` semantics as the auth limiter but never
+  sharing its bucket — signup spam cannot lock anyone out of the data plane.
+  Like the auth limiter it is per-replica and in-memory.
+- Codes are 128-bit and stored hashed; the invite is checked **before** the
+  slug, so tenant slugs cannot be enumerated without a valid code. Submitted
+  private keys are rejected and never stored.
+- The file backend consumes redemptions atomically only within one process —
+  the existing single-replica caveat extends to invites; use Postgres for
+  multi-replica deployments.
+- If a signup crashes mid-flight the account is left `disabled` (inert) or an
+  operator-visible `signup.orphan` audit event is emitted; in the rare
+  consumed-but-failed case, re-issue the user a fresh invite.
+- Smoke test a deployment: `npm run smoke:signup` (needs `SIGNUP_ENABLED=true`
+  and a management key).
+
 ### Production behavior
 
 - **Config precedence.** Real environment variables always win over `.env`;
@@ -242,6 +283,10 @@ API keys, and hand off credentials from a one-time screen (secret + ready-made
 | `MANAGEMENT_MAX_BODY_BYTES` | `262144` | Request-body cap for the management API |
 | `RATE_LIMIT_AUTH_FAILURES` | `10` | Failed auths per window before `429` |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Rate-limit window |
+| `SIGNUP_ENABLED` | `false` | Public invite-code signup at `/signup` (page + API) |
+| `SIGNUP_DEFAULT_CAPABILITIES` | built-in | JSON capability object for self-signup accounts (validated at boot) |
+| `SIGNUP_RATE_LIMIT_ATTEMPTS` | `5` | Failed signup attempts per window before `429` (dedicated budget) |
+| `SIGNUP_RATE_LIMIT_WINDOW_MS` | `900000` | Signup rate-limit window |
 | `TRUST_PROXY` | `false` | Use rightmost `X-Forwarded-For` hop as client IP |
 | `MCP_SESSION_TTL_MS` | `1800000` | Idle MCP session eviction |
 | `PG_CONNECT_TIMEOUT_MS` | `10000` | Postgres connection acquisition timeout |
@@ -340,6 +385,7 @@ Override with the `preview` tool.
 | `npm run start:http` | Run compiled HTTP server |
 | `npm run smoke:scout` | Hit deployed Scout `/health` and authenticated `/sandbox/status` |
 | `npm run smoke:checkpoint` | Live Daytona checkpoint smoke (needs `CHECKPOINT_SMOKE_LIVE=true`) |
+| `npm run smoke:signup` | Invite → signup → JWT → data-plane smoke (needs `SIGNUP_ENABLED=true`) |
 | `./scripts/deploy-scout.sh [ref]` | Package and deploy to scoutos.live |
 
 ---

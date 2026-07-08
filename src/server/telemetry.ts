@@ -34,6 +34,11 @@ export type MetricsSnapshot = {
     toolErrors: number;
     authFailures: number;
   };
+  signup: {
+    attempts: number;
+    succeeded: number;
+    failed: number;
+  };
 };
 
 export class InMemoryTelemetry {
@@ -41,6 +46,7 @@ export class InMemoryTelemetry {
     rest: { requests: 0, errors: 0, authFailures: 0 },
     management: { requests: 0, mutations: 0, authFailures: 0 },
     mcp: { sessionsStarted: 0, sessionsClosed: 0, toolCalls: 0, toolErrors: 0, authFailures: 0 },
+    signup: { attempts: 0, succeeded: 0, failed: 0 },
   };
 
   recordRestRequest(statusCode: number) {
@@ -76,6 +82,15 @@ export class InMemoryTelemetry {
 
   recordMcpAuthFailure() {
     this.snapshot.mcp.authFailures += 1;
+  }
+
+  recordSignupAttempt() {
+    this.snapshot.signup.attempts += 1;
+  }
+
+  recordSignupResult(succeeded: boolean) {
+    if (succeeded) this.snapshot.signup.succeeded += 1;
+    else this.snapshot.signup.failed += 1;
   }
 
   getSnapshot(): MetricsSnapshot {
