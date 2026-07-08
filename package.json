@@ -11,6 +11,7 @@
     "smoke:checkpoint": "node scripts/checkpoint-smoke.mjs",
     "smoke:scout": "node scripts/smoke-scout.mjs",
     "smoke:mgmt": "node scripts/mgmt-smoke.mjs",
+    "smoke:signup": "node scripts/signup-smoke.mjs",
     "smoke:mgmt-delete": "node scripts/delete-account-smoke.mjs",
     "smoke:mgmt-patch": "node scripts/patch-account-smoke.mjs",
     "start": "node dist/scripts/daytona-mcp.js",
