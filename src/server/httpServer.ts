@@ -10,6 +10,7 @@ import { ForbiddenError, requireScopes, type Scope } from './authorization.js';
 import { createMcpHttpHandler } from './httpMcp.js';
 import { createManagementApiHandler, type AuditEvent } from './managementApi.js';
 import { createSignupHandler, createSignupRateLimiterFromEnv, resolveSignupConfigFromEnv } from './signup.js';
+import { createSignupUiHandler } from './signupUi.js';
 import type { CapabilitySet } from '../management/types.js';
 import type { SandboxOperations } from './operations.js';
 import { defaultLogger, InMemoryTelemetry, type LogEvent } from './telemetry.js';
@@ -88,8 +89,10 @@ export function createHttpServer(options: HttpServerOptions): Server {
     trustProxy,
   });
   const signupEnv = resolveSignupConfigFromEnv();
+  const signupEnabled = options.signup?.enabled ?? signupEnv.enabled;
+  const signupUiHandler = createSignupUiHandler();
   const signupHandler = createSignupHandler({
-    enabled: options.signup?.enabled ?? signupEnv.enabled,
+    enabled: signupEnabled,
     defaultCapabilities: options.signup?.defaultCapabilities ?? signupEnv.defaultCapabilities,
     store: options.managedIdentityStore,
     onAuditEvent: options.onAuditEvent,
@@ -192,8 +195,14 @@ export function createHttpServer(options: HttpServerOptions): Server {
 
       // Public signup: only ever claims /signup* and only when the flag is
       // on; otherwise the request falls through to the ordinary 404 below
-      // (no auth wall involved, no store access).
+      // (no auth wall involved, no store access). GET/HEAD serve the static
+      // page; POST (and 405s) go to the API handler.
       if (url.pathname === '/signup' || url.pathname.startsWith('/signup/')) {
+        const method = request.method ?? 'GET';
+        if (signupEnabled && (method === 'GET' || method === 'HEAD')) {
+          signupUiHandler(method, url.pathname, response);
+          return;
+        }
         if (await signupHandler(request, response)) return;
       }
 

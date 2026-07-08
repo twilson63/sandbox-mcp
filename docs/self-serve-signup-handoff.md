@@ -4,3 +4,6 @@
 2026-07-08 step-2-done — /admin/invites CRUD+revoke behind management bearer, audit actions invite.create/revoke/delete persisted to pg; suite 307 pass, lint clean
 2026-07-08 step-3-done — POST /signup live behind SIGNUP_ENABLED: invite-first validation, private-key raw rejection, disabled-until-redeemed accounts, dedicated XFF-aware limiter; 15 signup tests + suite 322 pass, lint clean
 2026-07-08 step-4-done — admin panel invites view (mint/list/revoke/delete, one-time reveal ticket) + self-signup provenance badges; admin-ui tests + suite 322 pass, lint clean
+2026-07-08 step-5-done — public /signup page (WebCrypto keygen default, paste mode, private-key ticket); live smoke passed:
+  0. GET /signup → 200 · 1. mint invite 201 · 2. POST /signup 201 active · 3. double-redeem 403 · 4. self-signed JWT → /sandbox/status 200 · 5. cleanup 200
+  suite 327 pass, lint clean
