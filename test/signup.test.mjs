@@ -179,6 +179,25 @@ test('signup (c): private JWK and private PEM are rejected; nothing is stored', 
   assert.equal((await store.getInvite(invite.record.inviteId)).redemptions, 0, 'rejected submissions must not consume the invite');
 });
 
+// ─── F1: malformed invite codes are rejected before any store lookup ────────
+
+test('signup: malformed invite codes are rejected pre-lookup (no scrypt amplification)', async (t) => {
+  const store = makeStore();
+  // Seed many invites so a broad prefix match would be expensive if it ran.
+  for (let i = 0; i < 20; i += 1) await store.createInvite({ note: `seed-${i}` });
+  const { proxy, calls } = spyStore(store);
+  const { server, baseUrl } = await startServer({ storeOverride: proxy });
+  t.after(() => server.close());
+
+  const keyPair = makeP256KeyPair();
+  for (const bad of ['inv_', 'inv_short', 'inv_' + 'g'.repeat(32), 'nope', 'inv_' + 'a'.repeat(64)]) {
+    calls.length = 0;
+    const response = await signup(baseUrl, { inviteCode: bad, slug: 'x-tenant', displayName: 'X', publicKey: keyPair.publicKey });
+    assert.equal(response.status, 400, `malformed code ${JSON.stringify(bad)} must be 400`);
+    assert.ok(!calls.includes('getInviteByCodePrefix'), `malformed code ${JSON.stringify(bad)} must not reach the invite store`);
+  }
+});
+
 // ─── (d) slug rules only apply after a valid code (no enumeration oracle) ───
 
 test('signup (d): reserved/duplicate slug errors are only reachable with a valid code', async (t) => {

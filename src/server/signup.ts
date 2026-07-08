@@ -207,7 +207,10 @@ export function createSignupHandler(options: SignupHandlerOptions) {
           signup: { inviteId: invite.record.inviteId, redeemedAt: now },
         });
       } catch (error) {
-        if (error instanceof Error && /slug already exists/i.test(error.message)) {
+        // Store's explicit dup message, or a raw Postgres unique-constraint
+        // violation from a concurrent same-slug signup that raced the
+        // pre-check — both mean "slug taken", not a 500.
+        if (error instanceof Error && /slug already exists|duplicate key|unique constraint/i.test(error.message)) {
           return fail(409, `The slug "${input.slug}" is already taken. Pick another.`, 'slug_taken', client);
         }
         throw error;
@@ -232,8 +235,18 @@ export function createSignupHandler(options: SignupHandlerOptions) {
       const activated = await store.updateAccount(account.accountId, { status: 'active' });
       if (!activated) {
         // Invite consumed but activation failed — safe (no usable creds) but
-        // needs the operator. Documented residual; see the PRD.
+        // needs the operator: this is the one case a user paid a redemption
+        // and got nothing. Log AND audit for parity with the orphan path.
         log({ level: 'error', event: 'signup.activation_failed', transport: 'rest', requestId, route: 'POST /signup', accountId: account.accountId, durationMs: Date.now() - started });
+        options.onAuditEvent?.({
+          requestId,
+          actorType: 'public',
+          action: 'signup.activation_failed',
+          targetType: 'account',
+          targetId: account.accountId,
+          timestamp: new Date().toISOString(),
+          meta: { inviteId: invite.record.inviteId },
+        });
         sendJson(response, 500, { error: 'Signup could not be completed. Contact the operator with this request id.', requestId });
         return true;
       }
@@ -271,7 +284,11 @@ function parseSignupInput(body: unknown): SignupInput {
   const raw = body as Record<string, unknown>;
 
   const inviteCode = raw.inviteCode;
-  if (typeof inviteCode !== 'string' || !inviteCode.trim() || inviteCode.length > 128) {
+  // Enforce the exact minted shape (`inv_` + 32 hex) BEFORE any store lookup.
+  // A short/partial code would otherwise collapse the prefix index to a broad
+  // match and run a full scrypt verify against every candidate invite — an
+  // unauthenticated CPU-amplification vector. Real codes always match this.
+  if (typeof inviteCode !== 'string' || !/^inv_[0-9a-f]{32}$/.test(inviteCode)) {
     throw new BadRequestError('inviteCode must be the code you were given (it starts with "inv_").');
   }
 

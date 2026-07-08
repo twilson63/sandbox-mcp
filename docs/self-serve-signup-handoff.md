@@ -7,3 +7,5 @@
 2026-07-08 step-5-done — public /signup page (WebCrypto keygen default, paste mode, private-key ticket); live smoke passed:
   0. GET /signup → 200 · 1. mint invite 201 · 2. POST /signup 201 active · 3. double-redeem 403 · 4. self-signed JWT → /sandbox/status 200 · 5. cleanup 200
   suite 327 pass, lint clean
+2026-07-08 step-6-done — docs + smoke (file+lmdb) + review gates. Both gates independently found F1 (short-code scrypt amplification); fixed + regression-tested. F2 (500→409) + activation-failure audit also fixed. build/test(328)/lint green.
+2026-07-08 complete — self-serve signup shipped on feat/self-serve-signup; all 6 steps pass, both review gates green after repair.

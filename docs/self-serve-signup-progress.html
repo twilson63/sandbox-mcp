@@ -11,7 +11,7 @@
 </style>
 
 <h1>Progress — Self-Serve Signup with Invite Codes</h1>
-<p><strong>Status:</strong> <span class="chip inprogress">in-progress</span> · <strong>Branch:</strong> <code>feat/self-serve-signup</code> · <strong>PRD:</strong> <a href="self-serve-signup-prd.html">self-serve-signup-prd.html</a> · <strong>Handoff:</strong> <code>docs/self-serve-signup-handoff.md</code></p>
+<p><strong>Status:</strong> <span class="chip pass">complete</span> · <strong>Branch:</strong> <code>feat/self-serve-signup</code> · <strong>PRD:</strong> <a href="self-serve-signup-prd.html">self-serve-signup-prd.html</a> · <strong>Handoff:</strong> <code>docs/self-serve-signup-handoff.md</code></p>
 
 <h2>Step checklist</h2>
 <table>
@@ -21,21 +21,36 @@
   <tr><td>3</td><td>Public signup endpoint (security-critical)</td><td><span class="chip pass">pass</span></td><td>All criteria checked off by named test: (a) <code>signup (a): flag off means 404 and zero store calls</code> (store-spy proxy, zero calls); (b)+(h) <code>signup (b)(h): happy path…JWT authorizes /sandbox/status</code> (E2E: 201 → mint JWT from signing recipe → data plane 200; audit signup.redeem carries inviteId + meta.accountId, never the code); (c) <code>signup (c)</code> private JWK/PEM rejected with "nothing was stored" copy, zero persistence, invite unconsumed; (d) <code>signup (d)</code> invalid-code+reserved-slug → code error (no oracle), reserved 400, duplicate 409; (e) <code>signup (e)</code> dedicated budget both directions + Retry-After; (f) <code>signup (f)</code> walls + admin UI + flag on/off matrix; (g) <code>signup (g)</code> concurrent single-use race → exactly one account; (i) two <code>signup (i)</code> tests (rightmost-XFF independent budgets, spoofed-leftmost ignored, TRUST_PROXY-off collapse); (j) two <code>signup (j)</code> tests (crash sim → disabled inert account fails JWT auth + invite unconsumed; compensating-delete failure → <code>signup.orphan</code> audit); (k) <code>signup (k)</code> 405 + Allow header, displayName 256 cap, garbage-coordinate key fails at signup. Plus: PEM accepted, capability precedence builtin&lt;env&lt;invite, 503 without store. Files: <code>src/server/signup.ts</code> (new), <code>httpServer.ts</code>, <code>telemetry.ts</code>, <code>managementApi.ts</code> (meta on AuditEvent, formatAdminClient exported), <code>pg/auditStore.ts</code>. Full suite 322 pass / 0 fail; lint clean.</td><td>1 (test-only: bad assertion in my own test, fixed)</td></tr>
   <tr><td>4</td><td>Admin panel UI: invites + provenance</td><td><span class="chip pass">pass</span></td><td>Invites view (list with note/prefix/derived status/used/expires + revoke with confirm naming the invite's note + delete), mint form (note, redemptions, expiry), one-time code reveal as a ticket ("shown once — copy it now", copy-code + copy-invitation-message buttons, leak guidance), explanatory empty state; self-signup provenance badge on account rows + invite id/date in detail meta. All rendering via the existing <code>el()</code>/<code>textContent</code> helpers — <code>test/admin-ui.test.mjs</code> (8 tests incl. the no-innerHTML and CSP 'self' greps against built <code>dist/</code> assets) green. Full suite 322 pass; lint clean.</td><td>0</td></tr>
   <tr><td>5</td><td>Public signup page (keygen-in-browser)</td><td><span class="chip pass">pass</span></td><td><code>test/signup-ui.test.mjs</code> (5 tests): full adminUi security-header set incl. CSP 'self' + noindex; 404 for all /signup* when flag off + traversal/unknown-asset checks; asset greps (no external URLs, no innerHTML, no console, no storage, <em>fetch body pinned to the public-key-only literal and /signup the only fetch target</em>); WebCrypto keygen flow (exact <code>app.js</code> code path) produces a JWK the API accepts → 201; dist assets present (copy-assets extended). <strong>Live E2E smoke</strong> (<code>scripts/signup-smoke.mjs</code> against a locally booted compiled server, file backend): page 200 → invite minted → signup 201 active → double-redeem 403 → self-signed JWT → <code>GET /sandbox/status</code> 200 → cleanup. Output in handoff log. Page: generate-in-browser default with private-key download/copy ticket ("save your key now", "generated in your browser and never sent anywhere"), paste mode (JWK/PEM) with client-side private-key refusal, signing-recipe block, secure-context fallback. Full suite 327 pass; lint clean.</td><td>2 (test-only: over-broad grep regex; leftover unused var)</td></tr>
-  <tr><td>6</td><td>Docs + smoke + final validation + reviews</td><td><span class="chip planned">planned</span></td><td>—</td><td>0</td></tr>
+  <tr><td>6</td><td>Docs + smoke + final validation + reviews</td><td><span class="chip pass">pass</span></td><td>Docs: <code>API_REFERENCE.md</code> (invite admin + signup contract, error codes, rate-limit semantics), <code>README.md</code> (runbook, env vars, caveats), <code>npm run smoke:signup</code>. Validation ledger below. Smoke run on file <em>and</em> lmdb backends (both green). Both review gates dispositioned below; F1 (shared by both) fixed + regression-tested.</td><td>0</td></tr>
 </table>
 
 <h2>Gate log</h2>
 <table>
   <tr><th>Gate</th><th>Status</th><th>Notes</th></tr>
   <tr><td>Plan review (LLM judge)</td><td><span class="chip pass">approved</span></td><td>First pass: BLOCK with 2 must-fix: (B1) signup limiter must key on clientKey/resolveTrustProxy — raw socket address behind the Render proxy = one shared bucket = global signup DoS; (B2) crash between createAccount and redeemInvite left an <em>active</em> orphan — fixed by creating accounts <code>disabled</code> and activating only after redemption, plus <code>signup.orphan</code> audit on compensating-delete failure. Both fixes + all 6 advisories folded into PRD (routes/methods matrix, plural prefix lookup, displayName cap, textContent-only rendering, assumptions section). Reviewer re-confirming amended PRD.</td></tr>
-  <tr><td>Implementation review (LLM judge)</td><td><span class="chip planned">pending</span></td><td>—</td></tr>
+  <tr><td>Implementation review (LLM judge)</td><td><span class="chip pass">approved after repair</span></td><td>Verdict BLOCK → repaired. Steps 1–5 fully evidenced (every named test spot-checked, no assertion inflation). Taste 5/5, originality 4/5 (both ≥4, no taste repair). Two blocking items: (1) F1 scrypt-amplification — fixed; (2) step-6 ledger incomplete — now closed (this update). Advisories dispositioned below.</td></tr>
+  <tr><td>Adversarial security review</td><td><span class="chip pass">clean after F1 fix</span></td><td>One MEDIUM (F1, shared with the judge) — fixed. F2 (concurrent same-slug → 500) fixed: signup now maps PG unique-violation to 409. F3 (invite-holder slug disclosure) accepted as documented design. All other classes (private-key ingestion, atomicity/races, capability escalation, log/audit leakage, cross-surface walls, XSS) traced SAFE end-to-end.</td></tr>
 </table>
 
 <h2>Validation runs</h2>
-<p>None yet.</p>
+<table>
+  <tr><th>Command</th><th>Result</th></tr>
+  <tr><td><code>npm run build</code></td><td>clean (tsc + copy-assets)</td></tr>
+  <tr><td><code>npm test</code></td><td><strong>328 pass</strong> / 0 fail / 2 pre-existing skips</td></tr>
+  <tr><td><code>npm run lint</code></td><td>clean (eslint)</td></tr>
+  <tr><td><code>npm run smoke:signup</code> (file backend)</td><td>pass — page→mint→signup 201→double-redeem 403→self-signed JWT→/sandbox/status 200→cleanup</td></tr>
+  <tr><td><code>npm run smoke:signup</code> (lmdb backend, <code>STATE_BACKEND=lmdb</code>)</td><td>pass — same sequence; pg exercised via pglite in the test suite</td></tr>
+</table>
 
-<h2>Reviewer / judge findings</h2>
-<p>None yet.</p>
+<h2>Reviewer / judge findings — disposition</h2>
+<table>
+  <tr><th>Finding</th><th>Severity</th><th>Disposition</th></tr>
+  <tr><td>F1 — short invite code (<code>inv_</code>) matches every invite via prefix index → O(N) scrypt per unauthenticated request (found independently by BOTH gates)</td><td>MEDIUM</td><td><strong>Fixed.</strong> <code>parseSignupInput</code> now rejects any code not matching <code>/^inv_[0-9a-f]{32}$/</code> before any store lookup (generic "Invalid invite code" message — format is public, no oracle). Regression test: malformed codes perform zero <code>getInviteByCodePrefix</code> work (store-spy).</td></tr>
+  <tr><td>F2 — concurrent same-slug signup returns 500 instead of 409 (PG unique-violation not mapped)</td><td>LOW</td><td><strong>Fixed.</strong> slug-conflict catch now also matches duplicate-key/unique-constraint errors.</td></tr>
+  <tr><td>Advisory — activation-failure had log but no audit event (user paid a redemption, got nothing)</td><td>—</td><td><strong>Fixed.</strong> emits <code>signup.activation_failed</code> audit event for parity with <code>signup.orphan</code>.</td></tr>
+  <tr><td>F3 — post-valid-code slug errors reveal tenant existence to invite holders</td><td>LOW</td><td><strong>Accepted</strong> — documented design (invite-first ordering means no unauthenticated oracle; PRD assumptions section).</td></tr>
+  <tr><td>Advisories — 503 metrics counter asymmetry; brittle slug error-string match; pglite single-connection race note; untested 413/JSON budget consumption; stringified-private-JWK generic message; cross-backend updatedAt nuance</td><td>—</td><td><strong>Accepted / deferred</strong> — cosmetic or idiom-consistent; none affect correctness or security. Noted for a future cleanup pass.</td></tr>
+</table>
 
 <h2>Residual risks</h2>
 <p>Tracked in PRD security section; will be updated as evidence lands.</p>
