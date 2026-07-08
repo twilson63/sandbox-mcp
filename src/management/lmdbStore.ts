@@ -5,7 +5,7 @@ import type { Database } from 'lmdb';
 
 import { openLmdbEnv, resolveLmdbPath, type LmdbEnvOptions } from '../sandbox/lmdbEnv.js';
 import type { ManagedIdentityStore } from './storage.js';
-import { apiKeyPrefix, generateApiKeySecret, hashApiKeySecret, verifyApiKeySecret } from './secrets.js';
+import { apiKeyPrefix, generateApiKeySecret, generateInviteCode, hashApiKeySecret, verifyApiKeySecret } from './secrets.js';
 import {
   createManagedAccountRecord,
   managedAccountSchema,
@@ -23,6 +23,13 @@ import {
   type JwtKeyRecord,
   createManagedJwtKeyRecord,
   jwtKeySchema,
+  createInviteCodeRecord,
+  inviteCodeSchema,
+  type CreateInviteCodeInput,
+  type CreatedInviteCode,
+  type InviteCodeRecord,
+  type RedeemInviteResult,
+  type UpdateInviteCodeInput,
 } from './types.js';
 
 const DB_NAME = 'managed-identity';
@@ -35,6 +42,8 @@ const KEY_ACCT_INDEX = 'ka:';   // ka:<accountId>:<keyId> -> keyId
 const JWT_KEY_PREFIX = 'jk:';           // jk:<keyId> -> JSON(jwtKeyRecord)
 const JWT_ACCT_INDEX = 'ja:';           // ja:<accountId>:<keyId> -> keyId
 const JWT_ACCT_LIST = 'ajc:';           // ajc:<accountId> -> JSON([keyId, ...])
+const INVITE_PREFIX = 'invite:';        // invite:<inviteId> -> JSON(inviteRecord)
+const INVITE_CODE_INDEX = 'ivp:';       // ivp:<codePrefix>:<inviteId> -> inviteId
 
 export type LmdbManagedIdentityStoreOptions = LmdbEnvOptions & {
   db?: Database;
@@ -393,6 +402,97 @@ export class LmdbManagedIdentityStore implements ManagedIdentityStore {
     return this.getJwtKey(keyId);
   }
 
+  // ─── Invite code methods ───────────────────────────────────────────────────
+
+  async createInvite(input: CreateInviteCodeInput): Promise<CreatedInviteCode> {
+    const plaintextCode = generateInviteCode();
+    const record = createInviteCodeRecord({
+      ...input,
+      codePrefix: apiKeyPrefix(plaintextCode),
+      codeHash: hashApiKeySecret(plaintextCode),
+    });
+
+    this.db.transactionSync(() => {
+      this.db.putSync(inviteKey(record.inviteId), JSON.stringify(record));
+      this.db.putSync(`${INVITE_CODE_INDEX}${record.codePrefix}:${record.inviteId}`, record.inviteId);
+    });
+    return { record, plaintextCode };
+  }
+
+  async getInvite(inviteId: string): Promise<InviteCodeRecord | null> {
+    return readInvite(this.db, inviteId);
+  }
+
+  async listInvites(): Promise<InviteCodeRecord[]> {
+    const invites: InviteCodeRecord[] = [];
+    for (const entry of this.db.getRange({ start: INVITE_PREFIX })) {
+      if (!isStringKey(entry.key, INVITE_PREFIX)) break;
+      if (typeof entry.value === 'string') {
+        invites.push(inviteCodeSchema.parse(JSON.parse(entry.value)));
+      }
+    }
+    return invites;
+  }
+
+  async getInviteByCodePrefix(prefix: string): Promise<InviteCodeRecord[]> {
+    if (!prefix) return [];
+    // Collect inviteIds first so we don't hold the range iterator across fetches.
+    const inviteIds: string[] = [];
+    for (const entry of this.db.getRange({ start: `${INVITE_CODE_INDEX}${prefix}` })) {
+      if (!isStringKey(entry.key, `${INVITE_CODE_INDEX}${prefix}`)) break;
+      if (typeof entry.value === 'string') inviteIds.push(entry.value);
+    }
+    const invites: InviteCodeRecord[] = [];
+    for (const inviteId of inviteIds) {
+      const invite = readInvite(this.db, inviteId);
+      if (invite) invites.push(invite);
+    }
+    return invites;
+  }
+
+  async updateInvite(inviteId: string, patch: UpdateInviteCodeInput): Promise<InviteCodeRecord | null> {
+    return this.db.transactionSync(() => {
+      const current = readInvite(this.db, inviteId);
+      if (!current) return null;
+      const updated = inviteCodeSchema.parse({
+        ...current,
+        ...patch,
+        updatedAt: nextTimestamp(current.updatedAt),
+      });
+      this.db.putSync(inviteKey(inviteId), JSON.stringify(updated));
+      return updated;
+    });
+  }
+
+  async deleteInvite(inviteId: string): Promise<boolean> {
+    return this.db.transactionSync(() => {
+      const current = readInvite(this.db, inviteId);
+      if (!current) return false;
+      this.db.removeSync(`${INVITE_CODE_INDEX}${current.codePrefix}:${inviteId}`);
+      this.db.removeSync(inviteKey(inviteId));
+      return true;
+    });
+  }
+
+  async redeemInvite(inviteId: string, now = new Date().toISOString()): Promise<RedeemInviteResult> {
+    return this.db.transactionSync((): RedeemInviteResult => {
+      const invite = readInvite(this.db, inviteId);
+      if (!invite) return { redeemed: false, reason: 'not_found' };
+      if (invite.status !== 'active') return { redeemed: false, reason: 'revoked' };
+      if (invite.expiresAt && invite.expiresAt <= now) return { redeemed: false, reason: 'expired' };
+      if (invite.redemptions >= invite.maxRedemptions) return { redeemed: false, reason: 'exhausted' };
+
+      const updated = inviteCodeSchema.parse({
+        ...invite,
+        redemptions: invite.redemptions + 1,
+        lastRedeemedAt: now,
+        updatedAt: nextTimestamp(invite.updatedAt),
+      });
+      this.db.putSync(inviteKey(inviteId), JSON.stringify(updated));
+      return { redeemed: true, record: updated };
+    });
+  }
+
 }
 
 
@@ -416,6 +516,16 @@ function readKey(db: Database, keyId: string): ManagedApiKeyRecord | null {
   const raw = db.get(keyKey(keyId));
   if (typeof raw !== 'string') return null;
   return managedApiKeySchema.parse(JSON.parse(raw));
+}
+
+function inviteKey(inviteId: string): string {
+  return `${INVITE_PREFIX}${inviteId}`;
+}
+
+function readInvite(db: Database, inviteId: string): InviteCodeRecord | null {
+  const raw = db.get(inviteKey(inviteId));
+  if (typeof raw !== 'string') return null;
+  return inviteCodeSchema.parse(JSON.parse(raw));
 }
 
 function acctKey(accountId: string): string {

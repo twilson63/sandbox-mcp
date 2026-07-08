@@ -1,0 +1,47 @@
+<meta charset="utf-8">
+<title>Progress — Self-Serve Signup with Invite Codes</title>
+<style>
+  body { font: 15px/1.55 -apple-system, "Segoe UI", sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: #1a1d21; }
+  @media (prefers-color-scheme: dark) { body { background: #16181c; color: #d7dae0; } th { background: #22252a; } code, pre { background: #22252a; } td, th { border-color: #3a3e45 !important; } }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ccc4; padding-bottom: .3rem; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; } th, td { border: 1px solid #ccc; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  code, pre { background: #f2f3f5; border-radius: 4px; padding: .1rem .3rem; font-size: .88em; } pre { padding: .6rem; overflow-x: auto; }
+  .chip { display: inline-block; border-radius: 10px; padding: .05rem .55rem; font-size: .78em; font-weight: 600; }
+  .planned { background: #e8eaee; color: #444; } .inprogress { background: #e3edfd; color: #1c4d9c; } .pass { background: #e7f0e7; color: #205020; } .fail { background: #fdeaea; color: #8c1d1d; } .repair { background: #fdf3e3; color: #7a5010; }
+</style>
+
+<h1>Progress — Self-Serve Signup with Invite Codes</h1>
+<p><strong>Status:</strong> <span class="chip inprogress">in-progress</span> · <strong>Branch:</strong> <code>feat/self-serve-signup</code> · <strong>PRD:</strong> <a href="self-serve-signup-prd.html">self-serve-signup-prd.html</a> · <strong>Handoff:</strong> <code>docs/self-serve-signup-handoff.md</code></p>
+
+<h2>Step checklist</h2>
+<table>
+  <tr><th>#</th><th>Step</th><th>Status</th><th>Evidence</th><th>Repair attempts</th></tr>
+  <tr><td>1</td><td>Domain model + stores (file/lmdb/pg) + migration</td><td><span class="chip pass">pass</span></td><td>4 new conformance tests ran on all 3 backends (12 green): <code>invite CRUD — hashed at rest, plaintext once, prefix lookup</code>, <code>redeemInvite consumes exactly once and reports reasons</code>, <code>concurrent redeems never exceed maxRedemptions</code>, <code>account signup provenance round-trips</code>. Pre-feature file compat: new test in <code>managed-api-keys.test.mjs</code>. Migration <code>2026-07-08-invite-codes</code> covered by <code>pg-migrations.test.mjs</code> idempotency re-run. Full suite 302 pass / 0 fail / 2 pre-existing skips; <code>npm run lint</code> clean. Files: <code>src/management/{types,storage,secrets,fileStore,lmdbStore,pgStore}.ts</code>, <code>src/pg/migrations.ts</code>.</td><td>0</td></tr>
+  <tr><td>2</td><td>Invite management API + audit</td><td><span class="chip planned">planned</span></td><td>—</td><td>0</td></tr>
+  <tr><td>3</td><td>Public signup endpoint (security-critical)</td><td><span class="chip planned">planned</span></td><td>—</td><td>0</td></tr>
+  <tr><td>4</td><td>Admin panel UI: invites + provenance</td><td><span class="chip planned">planned</span></td><td>—</td><td>0</td></tr>
+  <tr><td>5</td><td>Public signup page (keygen-in-browser)</td><td><span class="chip planned">planned</span></td><td>—</td><td>0</td></tr>
+  <tr><td>6</td><td>Docs + smoke + final validation + reviews</td><td><span class="chip planned">planned</span></td><td>—</td><td>0</td></tr>
+</table>
+
+<h2>Gate log</h2>
+<table>
+  <tr><th>Gate</th><th>Status</th><th>Notes</th></tr>
+  <tr><td>Plan review (LLM judge)</td><td><span class="chip pass">approved</span></td><td>First pass: BLOCK with 2 must-fix: (B1) signup limiter must key on clientKey/resolveTrustProxy — raw socket address behind the Render proxy = one shared bucket = global signup DoS; (B2) crash between createAccount and redeemInvite left an <em>active</em> orphan — fixed by creating accounts <code>disabled</code> and activating only after redemption, plus <code>signup.orphan</code> audit on compensating-delete failure. Both fixes + all 6 advisories folded into PRD (routes/methods matrix, plural prefix lookup, displayName cap, textContent-only rendering, assumptions section). Reviewer re-confirming amended PRD.</td></tr>
+  <tr><td>Implementation review (LLM judge)</td><td><span class="chip planned">pending</span></td><td>—</td></tr>
+</table>
+
+<h2>Validation runs</h2>
+<p>None yet.</p>
+
+<h2>Reviewer / judge findings</h2>
+<p>None yet.</p>
+
+<h2>Residual risks</h2>
+<p>Tracked in PRD security section; will be updated as evidence lands.</p>
+
+<h2>Checkpoint log</h2>
+<pre>2026-07-08 begin — branch feat/self-serve-signup; decisions: invite codes, API + web page
+2026-07-08 plan-drafted — planner output folded into PRD; plan-review gate spawned
+2026-07-08 plan-blocked — judge found 2 must-fix (limiter key semantics, orphan accounts); PRD amended; re-review requested
+2026-07-08 plan-approved — re-review APPROVE, no remaining must-fix; 2 editorial nits fixed; step 1 starting</pre>

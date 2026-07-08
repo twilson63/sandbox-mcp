@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { apiKeyPrefix, generateApiKeySecret, hashApiKeySecret, verifyApiKeySecret } from './secrets.js';
+import { apiKeyPrefix, generateApiKeySecret, generateInviteCode, hashApiKeySecret, verifyApiKeySecret } from './secrets.js';
 import type { ManagedIdentityStore } from './storage.js';
 import {
   createManagedAccountRecord,
@@ -23,6 +23,13 @@ import {
   type UpdateManagedJwtKeyInput,
   createManagedJwtKeyRecord,
   jwtKeySchema,
+  createInviteCodeRecord,
+  inviteCodeSchema,
+  type CreateInviteCodeInput,
+  type CreatedInviteCode,
+  type InviteCodeRecord,
+  type RedeemInviteResult,
+  type UpdateInviteCodeInput,
 } from './types.js';
 
 const DEFAULT_MANAGED_STATE_FILENAME = 'managed-api-keys.json';
@@ -185,14 +192,14 @@ export class FileManagedIdentityStore implements ManagedIdentityStore {
   }
 
   private readStore(): ManagedStoreFile {
-    if (!existsSync(this.filePath)) return { version: 2, accounts: [], keys: [], jwtKeys: [] };
+    if (!existsSync(this.filePath)) return { version: 2, accounts: [], keys: [], jwtKeys: [], invites: [] };
 
     try {
       const raw = readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as unknown;
       return managedStoreSchema.parse(parsed);
     } catch {
-      return { version: 2, accounts: [], keys: [], jwtKeys: [] };
+      return { version: 2, accounts: [], keys: [], jwtKeys: [], invites: [] };
     }
   }
 
@@ -254,6 +261,83 @@ export class FileManagedIdentityStore implements ManagedIdentityStore {
 
   async getJwtKeyByKeyId(keyId: string): Promise<JwtKeyRecord | null> {
     return this.getJwtKey(keyId);
+  }
+
+  // ─── Invite code methods ───────────────────────────────────────────────────
+
+  async createInvite(input: CreateInviteCodeInput): Promise<CreatedInviteCode> {
+    const store = this.readStore();
+    const plaintextCode = generateInviteCode();
+    const record = createInviteCodeRecord({
+      ...input,
+      codePrefix: apiKeyPrefix(plaintextCode),
+      codeHash: hashApiKeySecret(plaintextCode),
+    });
+
+    store.invites.push(record);
+    this.writeStore(store);
+    return { record, plaintextCode };
+  }
+
+  async getInvite(inviteId: string): Promise<InviteCodeRecord | null> {
+    return this.readStore().invites.find((invite) => invite.inviteId === inviteId) ?? null;
+  }
+
+  async listInvites(): Promise<InviteCodeRecord[]> {
+    return this.readStore().invites;
+  }
+
+  async getInviteByCodePrefix(prefix: string): Promise<InviteCodeRecord[]> {
+    if (!prefix) return [];
+    return this.readStore().invites.filter((invite) => invite.codePrefix.startsWith(prefix));
+  }
+
+  async updateInvite(inviteId: string, patch: UpdateInviteCodeInput): Promise<InviteCodeRecord | null> {
+    const store = this.readStore();
+    const index = store.invites.findIndex((invite) => invite.inviteId === inviteId);
+    if (index === -1) return null;
+
+    const current = store.invites[index];
+    const updated = inviteCodeSchema.parse({
+      ...current,
+      ...patch,
+      updatedAt: nextTimestamp(current.updatedAt),
+    });
+
+    store.invites[index] = updated;
+    this.writeStore(store);
+    return updated;
+  }
+
+  async deleteInvite(inviteId: string): Promise<boolean> {
+    const store = this.readStore();
+    const nextInvites = store.invites.filter((invite) => invite.inviteId !== inviteId);
+    if (nextInvites.length === store.invites.length) return false;
+    this.writeStore({ ...store, invites: nextInvites });
+    return true;
+  }
+
+  async redeemInvite(inviteId: string, now = new Date().toISOString()): Promise<RedeemInviteResult> {
+    // Synchronous read-modify-write: atomic within a single process, which is
+    // the file backend's documented deployment shape.
+    const store = this.readStore();
+    const index = store.invites.findIndex((invite) => invite.inviteId === inviteId);
+    if (index === -1) return { redeemed: false, reason: 'not_found' };
+
+    const invite = store.invites[index];
+    if (invite.status !== 'active') return { redeemed: false, reason: 'revoked' };
+    if (invite.expiresAt && invite.expiresAt <= now) return { redeemed: false, reason: 'expired' };
+    if (invite.redemptions >= invite.maxRedemptions) return { redeemed: false, reason: 'exhausted' };
+
+    const updated = inviteCodeSchema.parse({
+      ...invite,
+      redemptions: invite.redemptions + 1,
+      lastRedeemedAt: now,
+      updatedAt: nextTimestamp(invite.updatedAt),
+    });
+    store.invites[index] = updated;
+    this.writeStore(store);
+    return { redeemed: true, record: updated };
   }
 
 }

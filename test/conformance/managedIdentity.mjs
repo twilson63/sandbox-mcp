@@ -151,4 +151,99 @@ export function assertManagedIdentityStoreConformance(label, makeStore) {
     assert.equal((await store.getKeyBySecret('smcp_super_secret_value'))?.keyId, createdKey.record.keyId);
     assert.notEqual(createdKey.record.secretHash, createdKey.plaintextSecret);
   });
+
+  // ─── Invite codes (self-serve signup) ──────────────────────────────────────
+
+  test(`${label}: invite CRUD — hashed at rest, plaintext once, prefix lookup`, async () => {
+    const store = makeStore();
+
+    const created = await store.createInvite({ note: 'beta wave 1', maxRedemptions: 3 });
+    assert.match(created.plaintextCode, /^inv_[0-9a-f]{32}$/);
+    assert.equal(created.record.codePrefix, created.plaintextCode.slice(0, 12));
+    assert.notEqual(created.record.codeHash, created.plaintextCode);
+    assert.equal(await verifyApiKeySecret(created.plaintextCode, created.record.codeHash), true);
+    assert.equal(created.record.status, 'active');
+    assert.equal(created.record.maxRedemptions, 3);
+    assert.equal(created.record.redemptions, 0);
+    assert.equal(created.record.expiresAt, null);
+
+    const fetched = await store.getInvite(created.record.inviteId);
+    assert.equal(fetched?.note, 'beta wave 1');
+
+    const listed = await store.listInvites();
+    assert.deepEqual(listed.map((invite) => invite.inviteId), [created.record.inviteId]);
+
+    const byPrefix = await store.getInviteByCodePrefix(created.record.codePrefix);
+    assert.ok(byPrefix.some((invite) => invite.inviteId === created.record.inviteId));
+    assert.deepEqual(await store.getInviteByCodePrefix('inv_00000000'), []);
+
+    const renamed = await store.updateInvite(created.record.inviteId, { note: 'beta wave 1 (closed)' });
+    assert.equal(renamed?.note, 'beta wave 1 (closed)');
+
+    assert.equal(await store.deleteInvite(created.record.inviteId), true);
+    assert.equal(await store.deleteInvite(created.record.inviteId), false);
+    assert.equal(await store.getInvite(created.record.inviteId), null);
+  });
+
+  test(`${label}: redeemInvite consumes exactly once and reports reasons`, async () => {
+    const store = makeStore();
+
+    assert.deepEqual(await store.redeemInvite('missing'), { redeemed: false, reason: 'not_found' });
+
+    const single = await store.createInvite({ note: 'single-use' });
+    const first = await store.redeemInvite(single.record.inviteId);
+    assert.equal(first.redeemed, true);
+    assert.equal(first.record.redemptions, 1);
+    assert.ok(first.record.lastRedeemedAt);
+    const second = await store.redeemInvite(single.record.inviteId);
+    assert.deepEqual(second, { redeemed: false, reason: 'exhausted' });
+
+    const revoked = await store.createInvite({ note: 'revoked' });
+    await store.updateInvite(revoked.record.inviteId, { status: 'revoked' });
+    assert.deepEqual(await store.redeemInvite(revoked.record.inviteId), { redeemed: false, reason: 'revoked' });
+
+    const expired = await store.createInvite({ note: 'expired', expiresAt: '2020-01-01T00:00:00.000Z' });
+    assert.deepEqual(await store.redeemInvite(expired.record.inviteId), { redeemed: false, reason: 'expired' });
+
+    const future = await store.createInvite({ note: 'future', expiresAt: '2099-01-01T00:00:00.000Z' });
+    assert.equal((await store.redeemInvite(future.record.inviteId)).redeemed, true);
+  });
+
+  test(`${label}: concurrent redeems never exceed maxRedemptions`, async () => {
+    const store = makeStore();
+    const invite = await store.createInvite({ note: 'race', maxRedemptions: 2 });
+
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => store.redeemInvite(invite.record.inviteId)),
+    );
+    const wins = results.filter((result) => result.redeemed);
+    const losses = results.filter((result) => !result.redeemed);
+    assert.equal(wins.length, 2);
+    assert.equal(losses.length, 6);
+    assert.ok(losses.every((result) => result.reason === 'exhausted'));
+    assert.equal((await store.getInvite(invite.record.inviteId))?.redemptions, 2);
+  });
+
+  test(`${label}: account signup provenance round-trips and is immutable via update`, async () => {
+    const store = makeStore();
+    const account = await store.createAccount({
+      slug: 'self-served',
+      displayName: 'Self Served',
+      status: 'disabled',
+      signup: { inviteId: 'invite-123', redeemedAt: '2026-07-08T00:00:00.000Z' },
+    });
+    assert.equal(account.status, 'disabled');
+    assert.deepEqual(account.signup, { inviteId: 'invite-123', redeemedAt: '2026-07-08T00:00:00.000Z' });
+
+    const activated = await store.updateAccount(account.accountId, { status: 'active' });
+    assert.equal(activated?.status, 'active');
+    assert.deepEqual(activated?.signup, { inviteId: 'invite-123', redeemedAt: '2026-07-08T00:00:00.000Z' });
+
+    const fetched = await store.getAccountBySlug('self-served');
+    assert.deepEqual(fetched?.signup, { inviteId: 'invite-123', redeemedAt: '2026-07-08T00:00:00.000Z' });
+
+    // Operator-provisioned accounts carry no provenance.
+    const operator = await store.createAccount({ slug: 'operator-made', displayName: 'Operator Made' });
+    assert.equal(operator.signup, undefined);
+  });
 }
