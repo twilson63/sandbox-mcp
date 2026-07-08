@@ -118,6 +118,7 @@ test('metrics returns the snapshot for the management bearer only', async (t) =>
     // the unauthenticated probe above is itself a counted management failure
     management: { requests: 0, mutations: 0, authFailures: 1 },
     mcp: { sessionsStarted: 0, sessionsClosed: 0, toolCalls: 0, toolErrors: 0, authFailures: 0 },
+    signup: { attempts: 0, succeeded: 0, failed: 0 },
   });
 });
 

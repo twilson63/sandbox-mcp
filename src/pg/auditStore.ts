@@ -35,7 +35,7 @@ export class PgAuditEventStore implements AuditEventStore {
         event.actorType,
         event.action,
         event.targetId,
-        JSON.stringify({ targetType: event.targetType }),
+        JSON.stringify({ targetType: event.targetType, ...(event.meta ?? {}) }),
       ],
     );
   }

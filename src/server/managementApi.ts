@@ -16,6 +16,8 @@ export type AuditEvent = {
   targetType: 'account' | 'api_key' | 'jwt_key' | 'invite';
   targetId: string;
   timestamp: string;
+  /** Extra correlation fields (e.g. signup.redeem carries the accountId). Never secrets. */
+  meta?: Record<string, unknown>;
 };
 
 export type ManagementApiOptions = {
@@ -457,7 +459,7 @@ function formatInvite(record: InviteCodeRecord) {
   return rest;
 }
 
-function formatAdminClient(account: ManagedAccount, jwtKeys: JwtKeyRecord[]) {
+export function formatAdminClient(account: ManagedAccount, jwtKeys: JwtKeyRecord[]) {
   return {
     account,
     jwtKeys,
