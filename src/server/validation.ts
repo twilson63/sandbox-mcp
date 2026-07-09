@@ -15,6 +15,106 @@ export const MAX_COMMAND_LENGTH = 64 * 1024;
 export const MAX_ARRAY_ENTRIES = 200;
 export const MAX_PUSH_FILES = 100;
 
+// ─── Sandbox command env injection (X-Sandbox-Env-* headers) ─────────────────
+
+/**
+ * Raise the per-request total-header ceiling (Node default 16 KiB) so the env
+ * caps below are actually reachable — otherwise the HTTP parser rejects an
+ * oversized header before our validation runs. Wired into createServer.
+ */
+export const SANDBOX_MAX_HEADER_BYTES = 32 * 1024;
+export const MAX_ENV_VARS = 32;
+export const MAX_ENV_NAME_LENGTH = 128;
+export const MAX_ENV_VALUE_BYTES = 8 * 1024;
+export const MAX_ENV_TOTAL_BYTES = 24 * 1024;
+
+const ENV_HEADER_PREFIX = 'x-sandbox-env-';
+const ENV_NAME_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
+
+/**
+ * Env var names a client may NOT set — process/interpreter/linker hijack vars
+ * and our own infra prefixes. Defense-in-depth: the caller already runs
+ * arbitrary code in its own tenant-isolated sandbox, so per-command env only
+ * affects that caller's own command; the load-bearing entries are the infra
+ * prefixes, which must never be overridable. Matched on the normalized
+ * uppercase name.
+ */
+const ENV_BLOCKLIST_EXACT = new Set([
+  'PATH', 'HOME', 'SHELL', 'USER', 'LOGNAME', 'PWD', 'OLDPWD', 'IFS', 'ENV',
+  'BASH_ENV', 'PROMPT_COMMAND', 'PS1', 'PS2', 'PS4', 'NODE_OPTIONS',
+  'PYTHONPATH', 'PYTHONSTARTUP', 'PYTHONHOME', 'PERL5LIB', 'PERL5OPT',
+  'RUBYOPT', 'RUBYLIB', 'GEM_PATH', 'GEM_HOME',
+]);
+const ENV_BLOCKLIST_PREFIXES = ['LD_', 'DYLD_', 'DAYTONA_', 'SANDBOX_', 'SMCP_'];
+
+function isBlockedEnvName(name: string): boolean {
+  if (ENV_BLOCKLIST_EXACT.has(name)) return true;
+  return ENV_BLOCKLIST_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+/**
+ * Parse `X-Sandbox-Env-<NAME>: <value>` headers into an env map for a single
+ * command execution. Takes `request.rawHeaders` (flat [name, value, …]
+ * preserving each occurrence and original case) rather than the merged
+ * `request.headers`, so duplicate and case-variant names are detectable
+ * instead of silently `", "`-joined into a corrupted secret.
+ *
+ * The `<NAME>` suffix is uppercased to derive the env var name (env names are
+ * conventionally uppercase). Values are used verbatim. Returns undefined when
+ * no matching header is present; throws BadRequestError on any violation, with
+ * a message that cites the name only — never the value.
+ *
+ * SECURITY: the returned values are secrets. They must never be logged,
+ * persisted, checkpointed, or echoed. See parseSandboxEnvHeaders callers.
+ */
+export function parseSandboxEnvHeaders(rawHeaders: readonly string[]): Record<string, string> | undefined {
+  const env: Record<string, string> = {};
+  let count = 0;
+  let totalBytes = 0;
+
+  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+    const headerName = rawHeaders[i].toLowerCase();
+    if (!headerName.startsWith(ENV_HEADER_PREFIX)) continue;
+
+    const suffix = rawHeaders[i].slice(ENV_HEADER_PREFIX.length);
+    const value = rawHeaders[i + 1];
+
+    if (!suffix) {
+      throw new BadRequestError('Env header name is empty; use X-Sandbox-Env-<NAME>');
+    }
+    const name = suffix.toUpperCase();
+    if (name.length > MAX_ENV_NAME_LENGTH) {
+      throw new BadRequestError(`Env var name exceeds the ${MAX_ENV_NAME_LENGTH}-character limit`);
+    }
+    if (!ENV_NAME_PATTERN.test(name)) {
+      throw new BadRequestError(`Env var name ${name} is invalid; use letters, digits, and underscore (not starting with a digit)`);
+    }
+    if (isBlockedEnvName(name)) {
+      throw new BadRequestError(`Env var ${name} is not allowed`);
+    }
+    if (Object.prototype.hasOwnProperty.call(env, name)) {
+      throw new BadRequestError(`Env var ${name} is set more than once`);
+    }
+    const valueBytes = Buffer.byteLength(value, 'utf8');
+    if (valueBytes > MAX_ENV_VALUE_BYTES) {
+      throw new BadRequestError(`Env var ${name} value exceeds the ${MAX_ENV_VALUE_BYTES}-byte limit`);
+    }
+
+    count += 1;
+    if (count > MAX_ENV_VARS) {
+      throw new BadRequestError(`Too many env vars; at most ${MAX_ENV_VARS} are allowed`);
+    }
+    totalBytes += Buffer.byteLength(name, 'utf8') + valueBytes;
+    if (totalBytes > MAX_ENV_TOTAL_BYTES) {
+      throw new BadRequestError(`Env vars exceed the ${MAX_ENV_TOTAL_BYTES}-byte total limit`);
+    }
+
+    env[name] = value;
+  }
+
+  return count > 0 ? env : undefined;
+}
+
 /**
  * Read and parse a JSON request body, bounded by `maxBytes`. The declared
  * Content-Length is checked up front, and streamed bytes are counted as they

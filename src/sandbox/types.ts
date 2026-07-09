@@ -58,6 +58,16 @@ export interface SandboxTenantContext {
   tenantId: string;
   sandboxName?: string;
   capabilities?: CapabilitySet;
+  /**
+   * Per-request environment variables for command execution, parsed from
+   * `X-Sandbox-Env-*` headers. Applied only to the user command in
+   * `runCommand`/`runApp`, never to internal probes, and NEVER persisted.
+   *
+   * SECURITY: these are client secrets. Never log this field, never write it
+   * to state/checkpoints, never echo it in a response or error. Do not spread
+   * the whole context into a LogEvent.
+   */
+  commandEnv?: Record<string, string>;
 }
 
 import type { CommandResult } from './command.js';

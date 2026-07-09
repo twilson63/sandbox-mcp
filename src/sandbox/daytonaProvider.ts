@@ -348,7 +348,9 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   async runCommand(context: SandboxTenantContext, command: string): Promise<CommandResult> {
     return await this.withSandboxRecovery(context, async () => {
       const sandbox = await this.requireSandbox(context);
-      const result = await sandbox.process.executeCommand(command, undefined, undefined, 60);
+      // 3rd arg = per-request env from X-Sandbox-Env-* headers (secrets). Only
+      // the user command receives it; internal probes stay env-free.
+      const result = await sandbox.process.executeCommand(command, undefined, context.commandEnv, 60);
       return {
         exitCode: result.exitCode,
         stdout: result.artifacts?.stdout ?? result.result ?? '',
@@ -360,10 +362,13 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   async runApp(context: SandboxTenantContext): Promise<SandboxStatus> {
     return await this.withSandboxRecovery(context, async () => {
       const sandbox = await this.requireSandbox(context);
+      // Per-request env from X-Sandbox-Env-* headers (secrets). Inherited by
+      // the backgrounded app process, so it outlives the request — intended,
+      // since the app needs the token. Only run-command/run-app receive env.
       const startResult = await sandbox.process.executeCommand(
         `cd app && (nohup env PORT=${DEFAULT_APP_PORT} npm start > /tmp/app.log 2>&1 &) && echo started`,
         undefined,
-        undefined,
+        context.commandEnv,
         30,
       );
 

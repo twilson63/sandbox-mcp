@@ -95,11 +95,19 @@ All endpoints require `Authorization: Bearer <api_key>` except `/health`
 | `POST` | `/sandbox/write-file` | `write` | Write a file |
 | `POST` | `/sandbox/pull-files` | `read` | Pull multiple files |
 | `POST` | `/sandbox/push-files` | `write` | Push multiple files |
-| `POST` | `/sandbox/run-command` | `exec` | Run a shell command |
-| `POST` | `/sandbox/run-app` | `exec` | Start app, return preview URL |
+| `POST` | `/sandbox/run-command` | `exec` | Run a shell command (accepts `X-Sandbox-Env-*` headers) |
+| `POST` | `/sandbox/run-app` | `exec` | Start app, return preview URL (accepts `X-Sandbox-Env-*` headers) |
 | `POST` | `/sandbox/preview` | `read` | Get preview URL for a port |
 | `GET` | `/sandbox/snapshots` | `read` | List curated base snapshots |
 | `GET` | `/admin/ui` | — | Admin panel (static; all its data calls require the management bearer) |
+
+**Passing secrets to commands.** `run-command` and `run-app` accept
+per-request environment variables as `X-Sandbox-Env-<NAME>` headers (e.g.
+`X-Sandbox-Env-GITHUB_TOKEN`), injected only into that request's command so
+sandbox tools can use them. Env is per-command and never persisted; a
+defense-in-depth blocklist rejects process/linker/infra vars; values are
+treated as secrets (never logged or echoed). REST only — not the MCP
+transport. Details and limits in [API_REFERENCE.md](./API_REFERENCE.md).
 
 Full request/response examples: see [API_REFERENCE.md](./API_REFERENCE.md).
 

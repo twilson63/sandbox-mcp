@@ -1,0 +1,52 @@
+<meta charset="utf-8">
+<title>Progress — Per-command sandbox env header injection</title>
+<style>
+  body { font: 15px/1.55 -apple-system, "Segoe UI", sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: #1a1d21; }
+  @media (prefers-color-scheme: dark) { body { background: #16181c; color: #d7dae0; } th { background: #22252a; } code, pre { background: #22252a; } td, th { border-color: #3a3e45 !important; } }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ccc4; padding-bottom: .3rem; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; } th, td { border: 1px solid #ccc; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  code, pre { background: #f2f3f5; border-radius: 4px; padding: .1rem .3rem; font-size: .88em; } pre { padding: .6rem; overflow-x: auto; }
+  .chip { display: inline-block; border-radius: 10px; padding: .05rem .55rem; font-size: .78em; font-weight: 600; }
+  .planned { background: #e8eaee; color: #444; } .inprogress { background: #e3edfd; color: #1c4d9c; } .pass { background: #e7f0e7; color: #205020; } .fail { background: #fdeaea; color: #8c1d1d; } .repair { background: #fdf3e3; color: #7a5010; }
+</style>
+
+<h1>Progress — Per-command sandbox env header injection</h1>
+<p><strong>Status:</strong> <span class="chip inprogress">in-progress</span> · <strong>Branch:</strong> <code>feat/sandbox-env-headers</code> · <strong>PRD:</strong> <a href="sandbox-env-headers-prd.html">sandbox-env-headers-prd.html</a> · <strong>Handoff:</strong> <code>docs/sandbox-env-headers-handoff.md</code></p>
+
+<h2>Step checklist</h2>
+<table>
+  <tr><th>#</th><th>Step</th><th>Status</th><th>Evidence</th><th>Repair attempts</th></tr>
+  <tr><td>1</td><td>Validation + parsing helper (parseSandboxEnvHeaders, blocklist, limits)</td><td><span class="chip pass">pass</span></td><td>14 unit tests in <code>test/sandbox-env-headers.test.mjs</code>: undefined-when-absent, uppercase normalization, verbatim values, legit secrets allowed, exact + prefix blocklist, case-normalized blocklist match, empty suffix, bad charset, duplicate name, case-variant collision, name/value/count/total boundaries. Constants: maxHeader 32K, 32 vars, name 128, value 8K, total 24K. Parses <code>rawHeaders</code>.</td><td>0</td></tr>
+  <tr><td>2</td><td>Thread commandEnv through type + provider (run-command/run-app only)</td><td><span class="chip pass">pass</span></td><td><code>commandEnv?</code> added to <code>SandboxTenantContext</code> with a never-log/persist comment; passed as 3rd executeCommand arg in runCommand + runApp only. <code>test/daytona-provider.test.mjs</code> mock captures the 3rd arg: asserts env on run-command/run-app, <code>undefined</code> on pwd/find/port probes, and undefined when no env headers.</td><td>0</td></tr>
+  <tr><td>3</td><td>Wire header parsing into REST</td><td><span class="chip pass">pass</span></td><td>createServer raises <code>maxHeaderSize</code> to 32K; <code>parseSandboxEnvHeaders(request.rawHeaders)</code> attached to context. <code>test/http-server.test.mjs</code> via real <code>fetch</code>: env propagates to run-command context; no-header → undefined; blocklisted → 400 name-only (no value echo, no propagation); 9 KiB value + 28 KiB total → clean 400.</td><td>0</td></tr>
+  <tr><td>4</td><td>MCP explicitly out of scope (doc)</td><td><span class="chip pass">pass</span></td><td>MCP documented out of scope in API_REFERENCE (server built once per session, tool handlers do not see per-call headers); no MCP code path silently accepts env. REST-only v1.</td><td>0</td></tr>
+  <tr><td>5</td><td>No-leakage sentinel test (security gate)</td><td><span class="chip pass">pass</span></td><td>Security sentinel test in <code>test/http-server.test.mjs</code>: <code>SENTINEL-SECRET-…</code> passed to both run-command and run-app never appears in captured log events, response bodies, or the <code>/metrics</code> snapshot.</td><td>0</td></tr>
+  <tr><td>6</td><td>Docs (API_REFERENCE, README)</td><td><span class="chip pass">pass</span></td><td>API_REFERENCE: full X-Sandbox-Env section (naming, per-command scope, run-app inheritance caveat, blocklist as defense-in-depth, limits, security, MCP-not-supported). README: endpoint-table note + secrets paragraph. Numbers match Step 1 constants.</td><td>0</td></tr>
+  <tr><td>7</td><td>Full validation + review gate</td><td><span class="chip planned">planned</span></td><td>—</td><td>0</td></tr>
+</table>
+
+<h2>Gate log</h2>
+<table>
+  <tr><th>Gate</th><th>Status</th><th>Notes</th></tr>
+  <tr><td>Plan review (LLM judge)</td><td><span class="chip pass">approved</span></td><td>First pass BLOCK, 1 must-fix + 5 advisories. B1: size caps (32/64 KiB) exceeded Node's 16 KiB default maxHeaderSize → unreachable + dishonest boundary tests. Fixed: raise maxHeaderSize to 32 KiB, caps value≤8 KiB / total≤24 KiB (fit under transport with headroom). Advisories folded: A1 → parse from rawHeaders (real duplicate/collision detection), A2 → sentinel test on both routes + /metrics, A3 → explicit run-app doc line, A4 → blocklist framed as defense-in-depth, A5 → error-text note. Reviewer re-confirming.</td></tr>
+  <tr><td>Implementation review (LLM judge)</td><td><span class="chip planned">pending</span></td><td>—</td></tr>
+</table>
+
+<h2>Validation runs</h2>
+<table>
+  <tr><th>Command</th><th>Result</th></tr>
+  <tr><td><code>npm run build</code></td><td>clean (tsc + copy-assets)</td></tr>
+  <tr><td><code>npm test</code></td><td><strong>348 pass</strong> / 0 fail / 2 pre-existing skips (14 new env-parser tests, 1 new provider test, 5 new REST/security tests)</td></tr>
+  <tr><td><code>npx eslint .</code></td><td>clean</td></tr>
+</table>
+
+<h2>Reviewer / judge findings</h2>
+<p>None yet.</p>
+
+<h2>Residual risks</h2>
+<p>Tracked in PRD security section; run-app env inheritance and shared-sandbox visibility are documented behaviors, not silent assumptions.</p>
+
+<h2>Checkpoint log</h2>
+<pre>2026-07-08 begin — branch feat/sandbox-env-headers; decisions: blocklist policy, no capability gate
+2026-07-08 plan-drafted — planner output folded into PRD (REST-only v1, MCP deferred); plan-review gate spawned
+2026-07-08 plan-blocked — B1 header-size ceiling; PRD amended (maxHeaderSize 32K, caps 8K/24K, rawHeaders parsing); re-review requested</pre>
