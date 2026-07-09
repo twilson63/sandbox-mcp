@@ -5,3 +5,5 @@
 2026-07-08 step-3-done — maxHeaderSize 32K + REST wiring; fetch e2e propagation + 400 boundaries green
 2026-07-08 step-5-done — sentinel no-leakage test (both routes + /metrics) green
 2026-07-08 steps-4+6-done — MCP out-of-scope + full docs; suite 348 pass, lint clean
+2026-07-08 step-7-done — both review gates green after repair. Impl judge APPROVE (taste 5, orig 4). Security: no confirmed high/crit; theoretical-medium provider-error env leak fixed via runExecWithEnvScrub; low/doc items dispositioned. suite 349 pass, lint clean.
+2026-07-08 complete — X-Sandbox-Env-* per-command env injection shipped on feat/sandbox-env-headers.

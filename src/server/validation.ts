@@ -33,11 +33,11 @@ const ENV_NAME_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
 
 /**
  * Env var names a client may NOT set — process/interpreter/linker hijack vars
- * and our own infra prefixes. Defense-in-depth: the caller already runs
- * arbitrary code in its own tenant-isolated sandbox, so per-command env only
- * affects that caller's own command; the load-bearing entries are the infra
- * prefixes, which must never be overridable. Matched on the normalized
- * uppercase name.
+ * and our own infra prefixes. Pure defense-in-depth: the caller already runs
+ * arbitrary code in its own tenant-isolated sandbox, and the injected env
+ * lands in the remote sandbox process (not this server), so this does not
+ * shield the server's own credentials — it just keeps a client from quietly
+ * altering how its own command runs. Matched on the normalized uppercase name.
  */
 const ENV_BLOCKLIST_EXACT = new Set([
   'PATH', 'HOME', 'SHELL', 'USER', 'LOGNAME', 'PWD', 'OLDPWD', 'IFS', 'ENV',

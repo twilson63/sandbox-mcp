@@ -11,7 +11,7 @@
 </style>
 
 <h1>Progress — Per-command sandbox env header injection</h1>
-<p><strong>Status:</strong> <span class="chip inprogress">in-progress</span> · <strong>Branch:</strong> <code>feat/sandbox-env-headers</code> · <strong>PRD:</strong> <a href="sandbox-env-headers-prd.html">sandbox-env-headers-prd.html</a> · <strong>Handoff:</strong> <code>docs/sandbox-env-headers-handoff.md</code></p>
+<p><strong>Status:</strong> <span class="chip pass">complete</span> · <strong>Branch:</strong> <code>feat/sandbox-env-headers</code> · <strong>PRD:</strong> <a href="sandbox-env-headers-prd.html">sandbox-env-headers-prd.html</a> · <strong>Handoff:</strong> <code>docs/sandbox-env-headers-handoff.md</code></p>
 
 <h2>Step checklist</h2>
 <table>
@@ -22,21 +22,32 @@
   <tr><td>4</td><td>MCP explicitly out of scope (doc)</td><td><span class="chip pass">pass</span></td><td>MCP documented out of scope in API_REFERENCE (server built once per session, tool handlers do not see per-call headers); no MCP code path silently accepts env. REST-only v1.</td><td>0</td></tr>
   <tr><td>5</td><td>No-leakage sentinel test (security gate)</td><td><span class="chip pass">pass</span></td><td>Security sentinel test in <code>test/http-server.test.mjs</code>: <code>SENTINEL-SECRET-…</code> passed to both run-command and run-app never appears in captured log events, response bodies, or the <code>/metrics</code> snapshot.</td><td>0</td></tr>
   <tr><td>6</td><td>Docs (API_REFERENCE, README)</td><td><span class="chip pass">pass</span></td><td>API_REFERENCE: full X-Sandbox-Env section (naming, per-command scope, run-app inheritance caveat, blocklist as defense-in-depth, limits, security, MCP-not-supported). README: endpoint-table note + secrets paragraph. Numbers match Step 1 constants.</td><td>0</td></tr>
-  <tr><td>7</td><td>Full validation + review gate</td><td><span class="chip planned">planned</span></td><td>—</td><td>0</td></tr>
+  <tr><td>7</td><td>Full validation + review gate</td><td><span class="chip pass">pass</span></td><td>Both gates green after repair. <code>npm test</code> 349 pass / 0 fail / 2 skips; <code>eslint .</code> clean. Impl judge APPROVE (taste 5/5, originality 4/5, no blocking). Adversarial security: no confirmed high/critical; 1 theoretical medium fixed (provider-error env scrub); low/doc items dispositioned below.</td><td>0</td></tr>
 </table>
 
 <h2>Gate log</h2>
 <table>
   <tr><th>Gate</th><th>Status</th><th>Notes</th></tr>
   <tr><td>Plan review (LLM judge)</td><td><span class="chip pass">approved</span></td><td>First pass BLOCK, 1 must-fix + 5 advisories. B1: size caps (32/64 KiB) exceeded Node's 16 KiB default maxHeaderSize → unreachable + dishonest boundary tests. Fixed: raise maxHeaderSize to 32 KiB, caps value≤8 KiB / total≤24 KiB (fit under transport with headroom). Advisories folded: A1 → parse from rawHeaders (real duplicate/collision detection), A2 → sentinel test on both routes + /metrics, A3 → explicit run-app doc line, A4 → blocklist framed as defense-in-depth, A5 → error-text note. Reviewer re-confirming.</td></tr>
-  <tr><td>Implementation review (LLM judge)</td><td><span class="chip planned">pending</span></td><td>—</td></tr>
+  <tr><td>Implementation review (LLM judge)</td><td><span class="chip pass">approved</span></td><td>APPROVE, no blocking. Every step's named tests spot-checked (assertions genuinely prove claims). Taste 5/5, originality 4/5. 4 advisories: exact total-boundary test (fixed), soften infra-prefix comment (fixed), global maxHeaderSize note (accepted), find-probe env-free assertion (fixed).</td></tr>
+  <tr><td>Adversarial security review</td><td><span class="chip pass">clean after scrub fix</span></td><td>No CONFIRMED high/critical. Secret leakage traced SAFE on every sink (logs/metrics/audit/state/checkpoints/response). Blocklist bypass, probe contamination, injection, cross-tenant, regression all SAFE. Dispositions below.</td></tr>
+</table>
+
+<h2>Reviewer findings — disposition</h2>
+<table>
+  <tr><th>Finding</th><th>Severity</th><th>Disposition</th></tr>
+  <tr><td>Provider error message could echo an injected env value if the remote Daytona toolbox reflected the request body → logged + returned, defeating the never-log invariant</td><td>MEDIUM (theoretical)</td><td><strong>Fixed.</strong> <code>runExecWithEnvScrub</code> wraps run-command/run-app exec; on throw it redacts every injected env value from the error message (→ <code>***</code>) before it can propagate. Test: a provider error echoing the secret is scrubbed. No <code>cause</code> attached (would re-leak); rule suppressed with rationale.</td></tr>
+  <tr><td>Global <code>maxHeaderSize</code> raise (16→32 KiB) applies to all endpoints incl. unauthenticated</td><td>LOW</td><td><strong>Accepted + documented.</strong> Modest per-connection header-buffer increase, no logical protection weakened; the createServer comment + API_REFERENCE note it. Alternative (shrink caps under 16 KiB) rejected to keep multi-secret headroom.</td></tr>
+  <tr><td>run-app env visible to any key sharing the same tenant name</td><td>LOW (doc)</td><td><strong>Fixed.</strong> API_REFERENCE run-app caveat now states the API-key name is the trust boundary.</td></tr>
+  <tr><td>Env NAME reflected in the invalid-charset 400 message</td><td>Info</td><td><strong>Accepted.</strong> Name only (never value), charset/length-bounded, no control chars; consistent with existing field-name echoes in validation.ts.</td></tr>
+  <tr><td>Impl-judge advisories: exact total-boundary test; infra-prefix comment overstated; find-probe not asserted env-free under env context</td><td>—</td><td><strong>Fixed</strong> (exact n/n+1 total test; comment softened to "does not shield server creds"; listFiles find-probe now asserted env-free). Global maxHeaderSize note accepted (dup of LOW above).</td></tr>
 </table>
 
 <h2>Validation runs</h2>
 <table>
   <tr><th>Command</th><th>Result</th></tr>
   <tr><td><code>npm run build</code></td><td>clean (tsc + copy-assets)</td></tr>
-  <tr><td><code>npm test</code></td><td><strong>348 pass</strong> / 0 fail / 2 pre-existing skips (14 new env-parser tests, 1 new provider test, 5 new REST/security tests)</td></tr>
+  <tr><td><code>npm test</code></td><td><strong>349 pass</strong> / 0 fail / 2 pre-existing skips (14 env-parser tests, 2 provider tests incl. error-scrub, 5 REST/security tests)</td></tr>
   <tr><td><code>npx eslint .</code></td><td>clean</td></tr>
 </table>
 

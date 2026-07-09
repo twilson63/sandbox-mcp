@@ -118,10 +118,16 @@ test('count boundary (max env vars)', () => {
   assert.throws(() => parseSandboxEnvHeaders(raw(...overPairs)), /Too many env vars/);
 });
 
-test('total size boundary (24 KiB)', () => {
-  // 4 × 7 KiB = 28 KiB > 24 KiB total, each value under the 8 KiB per-value cap.
-  const chunk = 'x'.repeat(7 * 1024);
-  const pairs = Array.from({ length: 4 }, (_, i) => [`X-Sandbox-Env-BIG_${i}`, chunk]);
-  assert.throws(() => parseSandboxEnvHeaders(raw(...pairs)), /total limit/);
-  assert.ok(MAX_ENV_TOTAL_BYTES < 4 * 7 * 1024);
+test('total size boundary (24 KiB) — exact n / n+1', () => {
+  // 4 vars with 2-char names (8 name bytes) + values summing to the remainder
+  // hit the total cap exactly; each value stays under the 8 KiB per-value cap.
+  const names = ['N0', 'N1', 'N2', 'N3'];
+  const nameBytes = names.reduce((n, name) => n + name.length, 0); // 8
+  const perValue = (MAX_ENV_TOTAL_BYTES - nameBytes) / names.length; // 6142, < 8192
+  const atCap = parseSandboxEnvHeaders(raw(...names.map((name) => [`X-Sandbox-Env-${name}`, 'x'.repeat(perValue)])));
+  assert.equal(Object.keys(atCap).length, 4);
+
+  // One byte over the total → reject.
+  const over = names.map((name, i) => [`X-Sandbox-Env-${name}`, 'x'.repeat(perValue + (i === 0 ? 1 : 0))]);
+  assert.throws(() => parseSandboxEnvHeaders(raw(...over)), /total limit/);
 });

@@ -526,10 +526,13 @@ test('commandEnv reaches run-command and run-app executeCommand but not internal
   const runApp = calls.find((e) => e[0] === 'executeCommand' && e[1].includes('nohup env PORT=4646 npm start'));
   assert.deepEqual(runApp[2], { GITHUB_TOKEN: 'ghp_x', ELEVENLABS_API_KEY: 'el_y' });
 
-  // Internal probes must NEVER receive client env.
+  // Internal probes must NEVER receive client env — exercise the find probe
+  // under an env-bearing context too (via listFiles), not only pwd/port.
+  await provider.listFiles(ctx, 'app');
   const probes = calls.filter((e) =>
     e[0] === 'executeCommand' && (e[1] === 'pwd' || e[1].includes('find') || e[1].includes("const net=require('net')")),
   );
+  assert.ok(probes.some((e) => e[1].includes('find')), 'expected the find probe to have run under an env-bearing context');
   assert.ok(probes.length > 0, 'expected at least one internal probe call');
   for (const probe of probes) {
     assert.equal(probe[2], undefined, `probe must not receive client env: ${probe[1].slice(0, 30)}`);
@@ -541,6 +544,35 @@ test('commandEnv reaches run-command and run-app executeCommand but not internal
   await p2.runCommand(DEFAULT_CONTEXT, 'echo hi');
   const noEnv = c2.find((e) => e[0] === 'executeCommand' && e[1] === 'echo hi');
   assert.equal(noEnv[2], undefined);
+});
+
+test('SECURITY: a provider error carrying an injected secret is scrubbed before it propagates', async () => {
+  const SECRET = 'ghp_super_secret_value_123';
+  // executeCommand throws an error whose message echoes the env value
+  // (simulating a remote toolbox that reflected the request body). pwd stays
+  // healthy so readiness/recovery don't interfere; the message avoids the
+  // recoverable-error fragments so it rethrows rather than retrying.
+  const { provider } = createProvider({
+    sandboxOverrides: {
+      process: {
+        async executeCommand(command) {
+          if (command === 'pwd') return { exitCode: 0, result: '/workspace' };
+          throw new Error(`Daytona toolbox rejected the request {"envs":{"GITHUB_TOKEN":"${SECRET}"}}`);
+        },
+      },
+    },
+  });
+  await provider.start(DEFAULT_CONTEXT);
+
+  const ctx = { ...DEFAULT_CONTEXT, commandEnv: { GITHUB_TOKEN: SECRET } };
+  await assert.rejects(
+    provider.runCommand(ctx, 'do something'),
+    (err) => {
+      assert.ok(!err.message.includes(SECRET), 'secret must be scrubbed from the error message');
+      assert.ok(err.message.includes('***'), 'redaction marker expected');
+      return true;
+    },
+  );
 });
 
 test('bulk file sync helpers pull and push multiple sandbox files', async () => {
