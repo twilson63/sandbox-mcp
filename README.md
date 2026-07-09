@@ -106,8 +106,9 @@ per-request environment variables as `X-Sandbox-Env-<NAME>` headers (e.g.
 `X-Sandbox-Env-GITHUB_TOKEN`), injected only into that request's command so
 sandbox tools can use them. Env is per-command and never persisted; a
 defense-in-depth blocklist rejects process/linker/infra vars; values are
-treated as secrets (never logged or echoed). REST only — not the MCP
-transport. Details and limits in [API_REFERENCE.md](./API_REFERENCE.md).
+treated as secrets (never logged or echoed). Works over both REST and MCP
+(set them as static headers on the MCP connection, alongside `Authorization`).
+Details and limits in [API_REFERENCE.md](./API_REFERENCE.md).
 
 Full request/response examples: see [API_REFERENCE.md](./API_REFERENCE.md).
 

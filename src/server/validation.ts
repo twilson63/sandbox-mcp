@@ -68,16 +68,52 @@ function isBlockedEnvName(name: string): boolean {
  * persisted, checkpointed, or echoed. See parseSandboxEnvHeaders callers.
  */
 export function parseSandboxEnvHeaders(rawHeaders: readonly string[]): Record<string, string> | undefined {
+  const entries: Array<[string, string]> = [];
+  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+    entries.push([rawHeaders[i], rawHeaders[i + 1]]);
+  }
+  return parseSandboxEnvEntries(entries);
+}
+
+/**
+ * MCP variant: parse `X-Sandbox-Env-*` from a headers RECORD (the shape the
+ * MCP transport exposes to tool handlers as `extra.requestInfo.headers`). The
+ * record has already been through the web `Headers` API, which lowercases
+ * names and `", "`-merges duplicate names — so, unlike the REST rawHeaders
+ * path, duplicate/case-variant collisions cannot be detected here (a merged
+ * value would carry the join). Every other property (uppercase normalization,
+ * blocklist, limits, no-leak) is identical because both share the core below.
+ *
+ * SECURITY: same as parseSandboxEnvHeaders — the returned values are secrets.
+ */
+export function parseSandboxEnvHeadersFromRecord(
+  headers: Record<string, string | string[] | undefined> | undefined,
+): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  const entries: Array<[string, string]> = [];
+  for (const [name, value] of Object.entries(headers)) {
+    if (value == null) continue;
+    entries.push([name, Array.isArray(value) ? value.join(', ') : value]);
+  }
+  return parseSandboxEnvEntries(entries);
+}
+
+/**
+ * Shared validation core over `[headerName, value]` entries. `headerName` may
+ * be any case; the prefix check is case-insensitive and the `<NAME>` suffix is
+ * uppercased. Used by both the REST (rawHeaders) and MCP (record) adapters so
+ * the blocklist/limits/normalization are provably identical across planes.
+ */
+function parseSandboxEnvEntries(entries: ReadonlyArray<readonly [string, string]>): Record<string, string> | undefined {
   const env: Record<string, string> = {};
   let count = 0;
   let totalBytes = 0;
 
-  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
-    const headerName = rawHeaders[i].toLowerCase();
+  for (const [headerNameRaw, value] of entries) {
+    const headerName = headerNameRaw.toLowerCase();
     if (!headerName.startsWith(ENV_HEADER_PREFIX)) continue;
 
-    const suffix = rawHeaders[i].slice(ENV_HEADER_PREFIX.length);
-    const value = rawHeaders[i + 1];
+    const suffix = headerNameRaw.slice(ENV_HEADER_PREFIX.length);
 
     if (!suffix) {
       throw new BadRequestError('Env header name is empty; use X-Sandbox-Env-<NAME>');
