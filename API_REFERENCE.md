@@ -352,6 +352,31 @@ Push multiple files into the sandbox. Per-file `encoding` defaults to `utf8`; se
 }
 ```
 
+### Passing environment variables to commands
+
+`POST /sandbox/run-command` and `POST /sandbox/run-app` accept per-request
+environment variables via **`X-Sandbox-Env-<NAME>`** request headers. Each such
+header sets `<NAME>` in the environment of that request's command execution, so
+tools running in the sandbox (a git push, an API client) can read them:
+
+```http
+POST /sandbox/run-command
+Authorization: Bearer <token>
+X-Sandbox-Env-GITHUB_TOKEN: ghp_xxx
+X-Sandbox-Env-ELEVENLABS_API_KEY: el_xxx
+Content-Type: application/json
+
+{ "command": "gh repo clone owner/repo" }
+```
+
+- **Naming.** The `<NAME>` suffix is normalized to **uppercase** (`X-Sandbox-Env-github_token` → `GITHUB_TOKEN`). Names must match `^[A-Z_][A-Z0-9_]*$`. Values are used verbatim.
+- **Scope.** Env is applied **per command**, never persisted — it is not saved to sandbox state or checkpoints, and it is not baked into the sandbox. It reaches only the user command; internal probes never receive it. Env headers on other routes are validated but ignored.
+- **run-app caveat.** `run-app` starts a long-lived process, so env you pass to it is **inherited by that process and outlives the request** (which is the point — the app needs the token). It is then visible to preview requests served by that process. The trust boundary is the **API key name** (the tenant): callers sharing a tenant and `sandbox` name share that process and its inherited env, so run-app secrets are visible to anyone holding a key with the same name. For hard isolation, use distinct tenants or `sandbox` names.
+- **Blocked names.** For defense-in-depth, a fixed set is rejected with `400`: shell/identity/interpreter vars (`PATH`, `HOME`, `SHELL`, `IFS`, `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, …), dynamic-linker prefixes (`LD_*`, `DYLD_*`), and our own infra prefixes (`DAYTONA_*`, `SANDBOX_*`, `SMCP_*`). Ordinary secrets (`GITHUB_TOKEN`, `AWS_*`, `OPENAI_API_KEY`, …) are allowed.
+- **Limits.** Up to 32 env headers; name ≤ 128 chars; value ≤ 8 KiB; total env ≤ 24 KiB. Violations return `400` citing the offending **name only** (never the value). The server raises its header ceiling to 32 KiB to admit these.
+- **Security.** Env values are treated as secrets: never logged, persisted, or echoed in responses/errors. But note an injected value is visible to **all processes in the shared sandbox** while the command runs — pass only what the command needs.
+- **MCP.** Not supported over the MCP transport in this version: the MCP server is built once per session with a fixed context and tool handlers do not see per-call HTTP headers. Use the REST `run-command`/`run-app` endpoints for env injection. (MCP support is a possible follow-up requiring a transport-boundary change.)
+
 ### `POST /sandbox/preview`
 ```json
 {

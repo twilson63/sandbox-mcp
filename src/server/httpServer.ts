@@ -23,11 +23,13 @@ import {
   optionalEncoding,
   optionalPositiveInt,
   optionalString,
+  parseSandboxEnvHeaders,
   readJsonBody,
   requireFilePushArray,
   requireString,
   requireStringArray,
   resolveMaxBodyBytes,
+  SANDBOX_MAX_HEADER_BYTES,
 } from './validation.js';
 
 export type HttpServerOptions = {
@@ -149,7 +151,11 @@ export function createHttpServer(options: HttpServerOptions): Server {
     },
   };
 
-  return createServer(async (request, response) => {
+  // Raise the per-request header ceiling (Node default 16 KiB) so the
+  // X-Sandbox-Env-* value/total caps in validation.ts are actually reachable
+  // — otherwise the parser rejects an oversized header before our validation
+  // and callers passing several secrets hit a confusing 431.
+  return createServer({ maxHeaderSize: SANDBOX_MAX_HEADER_BYTES }, async (request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
     try {
       if (url.pathname === '/mcp') {
@@ -275,7 +281,12 @@ async function handleRequest(
 
     requireScopes(auth.apiKey.scopes, route.scopes ?? [], routeKey);
     response.setHeader('X-Authenticated-Client', auth.apiKey.name);
-    context = { tenantId: auth.apiKey.name, sandboxName: 'default', capabilities: auth.apiKey.capabilities };
+    // Per-request env from X-Sandbox-Env-* headers (secrets). Parsed from
+    // rawHeaders so duplicate/case-variant names are detectable; throws
+    // BadRequestError → 400 on any violation. Only run-command/run-app consume
+    // it (provider), but we validate here so bad env always 400s. Never logged.
+    const commandEnv = parseSandboxEnvHeaders(request.rawHeaders);
+    context = { tenantId: auth.apiKey.name, sandboxName: 'default', capabilities: auth.apiKey.capabilities, commandEnv };
   }
 
   const body = method === 'GET' ? Object.fromEntries(url.searchParams.entries()) : await readJsonBody(request, { maxBytes: maxBodyBytes });

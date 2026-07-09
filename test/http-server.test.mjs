@@ -567,3 +567,128 @@ test('checkpoint REST endpoints pass authenticated tenant for isolation', async 
   });
   assert.equal(bResume.status, 403);
 });
+
+// ─── X-Sandbox-Env-* header injection (feat/sandbox-env-headers) ─────────────
+
+function startEnvServer() {
+  const captured = { runCommand: [], runApp: [] };
+  const logs = [];
+  const operations = {
+    ...createOperations(),
+    async runCommand(input, context) {
+      captured.runCommand.push(context);
+      return { command: input.command, exitCode: 0, stdout: 'ok', stderr: '' };
+    },
+    async runApp(context) {
+      captured.runApp.push(context);
+      return { workspaceId: 'ws-1', state: 'running', previewUrl: 'https://preview', provider: 'test' };
+    },
+  };
+  const server = createHttpServer({
+    operations,
+    apiKeys: [{ name: 'test-client', key: 'secret', scopes: ['read', 'write', 'exec'] }],
+    managementKey: 'mgmt-secret',
+    logger: (event) => logs.push(event),
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, baseUrl: `http://127.0.0.1:${server.address().port}`, captured, logs });
+    });
+  });
+}
+
+const EXEC = { Authorization: 'Bearer secret', 'Content-Type': 'application/json' };
+
+test('run-command receives per-request env from X-Sandbox-Env-* headers', async (t) => {
+  const { server, baseUrl, captured } = await startEnvServer();
+  t.after(() => server.close());
+
+  const res = await fetch(`${baseUrl}/sandbox/run-command`, {
+    method: 'POST',
+    headers: { ...EXEC, 'X-Sandbox-Env-github_token': 'ghp_abc', 'X-Sandbox-Env-ELEVENLABS_API_KEY': 'el_xyz' },
+    body: JSON.stringify({ command: 'echo hi' }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(captured.runCommand.length, 1);
+  assert.deepEqual(captured.runCommand[0].commandEnv, { GITHUB_TOKEN: 'ghp_abc', ELEVENLABS_API_KEY: 'el_xyz' });
+});
+
+test('no env headers → commandEnv is undefined (unchanged behavior)', async (t) => {
+  const { server, baseUrl, captured } = await startEnvServer();
+  t.after(() => server.close());
+
+  const res = await fetch(`${baseUrl}/sandbox/run-command`, {
+    method: 'POST', headers: EXEC, body: JSON.stringify({ command: 'echo hi' }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(captured.runCommand[0].commandEnv, undefined);
+});
+
+test('blocklisted env name → 400 citing the name only, no propagation', async (t) => {
+  const { server, baseUrl, captured } = await startEnvServer();
+  t.after(() => server.close());
+
+  const res = await fetch(`${baseUrl}/sandbox/run-command`, {
+    method: 'POST',
+    headers: { ...EXEC, 'X-Sandbox-Env-PATH': '/evil' },
+    body: JSON.stringify({ command: 'echo hi' }),
+  });
+  assert.equal(res.status, 400);
+  const body = await res.json();
+  assert.match(body.error, /PATH is not allowed/);
+  assert.ok(!body.error.includes('/evil'), 'error must not echo the value');
+  assert.equal(captured.runCommand.length, 0, 'blocked request must not reach the command');
+});
+
+test('oversized env value (>8 KiB) and total (>24 KiB) → clean 400 via real fetch', async (t) => {
+  const { server, baseUrl } = await startEnvServer();
+  t.after(() => server.close());
+
+  // Over per-value cap (9 KiB), under 32 KiB transport ceiling → reaches parser.
+  const bigValue = 'x'.repeat(9 * 1024);
+  const r1 = await fetch(`${baseUrl}/sandbox/run-command`, {
+    method: 'POST', headers: { ...EXEC, 'X-Sandbox-Env-TOKEN': bigValue }, body: JSON.stringify({ command: 'echo hi' }),
+  });
+  assert.equal(r1.status, 400);
+  assert.match((await r1.json()).error, /value exceeds/);
+
+  // Over total cap: 4 × 7 KiB = 28 KiB, each value under the per-value cap.
+  const chunk = 'x'.repeat(7 * 1024);
+  const r2 = await fetch(`${baseUrl}/sandbox/run-command`, {
+    method: 'POST',
+    headers: { ...EXEC, 'X-Sandbox-Env-A': chunk, 'X-Sandbox-Env-B': chunk, 'X-Sandbox-Env-C': chunk, 'X-Sandbox-Env-D': chunk },
+    body: JSON.stringify({ command: 'echo hi' }),
+  });
+  assert.equal(r2.status, 400);
+  assert.match((await r2.json()).error, /total limit/);
+});
+
+test('SECURITY: a supplied secret value never appears in logs, response, or metrics (run-command + run-app)', async (t) => {
+  const { server, baseUrl, logs } = await startEnvServer();
+  t.after(() => server.close());
+
+  const SENTINEL = 'SENTINEL-SECRET-3f9a2c71-deadbeef';
+
+  const rc = await fetch(`${baseUrl}/sandbox/run-command`, {
+    method: 'POST',
+    headers: { ...EXEC, 'X-Sandbox-Env-GITHUB_TOKEN': SENTINEL },
+    body: JSON.stringify({ command: 'echo hi' }), // does not echo the secret
+  });
+  assert.equal(rc.status, 200);
+  assert.ok(!JSON.stringify(await rc.json()).includes(SENTINEL), 'response body must not contain the secret');
+
+  const ra = await fetch(`${baseUrl}/sandbox/run-app`, {
+    method: 'POST',
+    headers: { ...EXEC, 'X-Sandbox-Env-GITHUB_TOKEN': SENTINEL },
+    body: JSON.stringify({}),
+  });
+  assert.equal(ra.status, 200);
+  assert.ok(!JSON.stringify(await ra.json()).includes(SENTINEL), 'run-app response must not contain the secret');
+
+  // All captured log events across both requests.
+  assert.ok(!JSON.stringify(logs).includes(SENTINEL), 'no log event may contain the secret');
+
+  // Metrics snapshot.
+  const metrics = await fetch(`${baseUrl}/metrics`, { headers: { Authorization: 'Bearer mgmt-secret' } });
+  assert.ok(!JSON.stringify(await metrics.json()).includes(SENTINEL), 'metrics must not contain the secret');
+});

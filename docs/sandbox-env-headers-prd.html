@@ -1,0 +1,90 @@
+<meta charset="utf-8">
+<title>PRD — Per-command sandbox env header injection</title>
+<style>
+  body { font: 15px/1.55 -apple-system, "Segoe UI", sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: #1a1d21; }
+  @media (prefers-color-scheme: dark) { body { background: #16181c; color: #d7dae0; } th { background: #22252a; } code, pre { background: #22252a; } td, th { border-color: #3a3e45 !important; } }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ccc4; padding-bottom: .3rem; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; } th, td { border: 1px solid #ccc; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  code, pre { background: #f2f3f5; border-radius: 4px; padding: .1rem .3rem; font-size: .88em; } pre { padding: .6rem; overflow-x: auto; }
+  .chip { display: inline-block; border-radius: 10px; padding: .05rem .55rem; font-size: .78em; font-weight: 600; background: #e7f0e7; color: #205020; }
+  .warn { background: #fdf3e3; color: #7a5010; }
+  li { margin: .2rem 0; }
+</style>
+
+<h1>PRD — Per-command sandbox env header injection</h1>
+<p><strong>Task slug:</strong> <code>sandbox-env-headers</code> · <strong>Branch:</strong> <code>feat/sandbox-env-headers</code> · <strong>Date:</strong> 2026-07-08 · <strong>Companion:</strong> <a href="sandbox-env-headers-progress.html">progress log</a>, <code>docs/sandbox-env-headers-handoff.md</code></p>
+<p><strong>Summary:</strong> Let a client supply secrets/config (e.g. <code>GITHUB_TOKEN</code>, <code>ELEVENLABS_API_KEY</code>) as <code>X-Sandbox-Env-&lt;NAME&gt;</code> request headers that are injected as environment variables into the sandbox command execution <em>for that single request</em>, so tools running inside the sandbox can use them. REST-only in v1 (MCP is architecturally deferred). Blocklist policy for dangerous names; no capability gate.</p>
+
+<h2>Definition (project-specific)</h2>
+<p>For one authenticated data-plane request that executes a user command (<code>POST /sandbox/run-command</code> or <code>POST /sandbox/run-app</code>), the caller may attach <code>X-Sandbox-Env-&lt;NAME&gt;</code> headers. The server normalizes + validates them into a <code>Record&lt;string,string&gt;</code>, threads it through the existing <code>(body, context)</code> chain, and passes it as the currently-unused 3rd <code>env</code> argument of Daytona's <code>sandbox.process.executeCommand(command, cwd, env, timeout)</code> — only for that execution.</p>
+<p><strong>What it is not:</strong> not sandbox-scoped or persisted (never written to <code>sandbox_state</code>, checkpoints, LMDB, Postgres, or in-process caches — sandboxes are shared by <code>(tenantId, sandboxName)</code>, so baking env at <code>create()</code> would leak client A's secrets into client B's later commands); not applied to internal probes (<code>pwd</code>/<code>find</code>/port checks keep <code>env=undefined</code>); not a new capability; not MCP in v1.</p>
+
+<h2>Central security invariant</h2>
+<p class="warn" style="padding:.6rem .9rem;border-radius:4px;">A supplied env <strong>value</strong> must never appear in any log line, audit event, telemetry counter/snapshot, persisted state, checkpoint, HTTP response body/header, or error message. It flows only: header → validated map → <code>context.commandEnv</code> → <code>executeCommand</code> env arg. Command stdout/stderr returns to the same client that supplied the secret (acceptable, already tenant-isolated).</p>
+
+<h2>Decided design</h2>
+<table>
+  <tr><th>Area</th><th>Decision</th></tr>
+  <tr><td>Header convention</td><td><code>X-Sandbox-Env-&lt;NAME&gt;</code> → env <code>&lt;NAME&gt;</code>. The suffix is <strong>uppercased</strong> to derive the env name (<code>X-Sandbox-Env-github_token</code> → <code>GITHUB_TOKEN</code>). Env names are normalized to uppercase — a lowercase-named var is not achievable (acceptable; secret env vars are conventionally uppercase). Header <strong>values</strong> used verbatim (secrets may contain meaningful whitespace/case).</td></tr>
+  <tr><td>Parsing source (revised)</td><td>Parse from <code>request.rawHeaders</code> (flat <code>[name, value, …]</code> preserving each occurrence and original case), <strong>not</strong> <code>request.headers</code> — which merges duplicate names into a <code>", "</code>-joined string and would silently corrupt a secret. This makes both real cases detectable: a <strong>repeated</strong> <code>X-Sandbox-Env-FOO</code>, and two case-variants (<code>...-Foo</code> + <code>...-FOO</code>) normalizing to the same name → both 400 (name-only message). Closes advisory A1.</td></tr>
+  <tr><td>Blocklist (case-insensitive, on the normalized name)</td><td><strong>Exact:</strong> PATH, HOME, SHELL, USER, LOGNAME, PWD, OLDPWD, IFS, ENV, BASH_ENV, PROMPT_COMMAND, PS1, PS2, PS4, NODE_OPTIONS, PYTHONPATH, PYTHONSTARTUP, PYTHONHOME, PERL5LIB, PERL5OPT, RUBYOPT, RUBYLIB, GEM_PATH, GEM_HOME. <strong>Prefix families:</strong> <code>LD_*</code>, <code>DYLD_*</code>, <code>DAYTONA_*</code>, <code>SANDBOX_*</code>, <code>SMCP_*</code>. Legit secrets (GITHUB_TOKEN, ELEVENLABS_API_KEY, AWS_*, OPENAI_API_KEY…) are deliberately allowed — the blocklist targets process-hijacking/infra, not "looks secret". Violation → 400, message cites the <strong>name only</strong>.</td></tr>
+  <tr><td>Limits (revised for transport ceiling — B1)</td><td>Node's default <code>maxHeaderSize</code> is 16 KiB across <em>all</em> headers, so the original 32/64 KiB caps were unreachable (parser rejects before our code runs, and real-<code>fetch</code> boundary tests can't observe a clean 400). Fix: <strong>raise <code>maxHeaderSize</code> to 32 KiB</strong> in <code>createServer</code> (bounded, documented) and set caps that fit under it with headroom for the <code>Authorization</code> + standard headers: normalized name matches <code>^[A-Z_][A-Z0-9_]*$</code>; max <strong>32</strong> env headers; name ≤ <strong>128</strong>; value ≤ <strong>8 KiB</strong> each; total serialized env ≤ <strong>24 KiB</strong>. A 9 KiB value (over cap, under 32 KiB transport) and a &gt;24 KiB env total both reach the parser and yield a clean <code>BadRequestError</code>→400 — honestly testable via real <code>fetch</code>. New constants in <code>validation.ts</code>: <code>SANDBOX_MAX_HEADER_BYTES=32768</code>, <code>MAX_ENV_VARS=32</code>, <code>MAX_ENV_NAME_LENGTH=128</code>, <code>MAX_ENV_VALUE_BYTES=8192</code>, <code>MAX_ENV_TOTAL_BYTES=24576</code>.</td></tr>
+  <tr><td>Threading</td><td>Add optional <code>commandEnv?: Record&lt;string,string&gt;</code> to <code>SandboxTenantContext</code> (with a "never log/persist" comment). Parse in <code>httpServer.handleRequest</code> via new <code>parseSandboxEnvHeaders(request.rawHeaders)</code>; attach to context. Change <strong>only</strong> <code>provider.runCommand</code> and <code>provider.runApp</code> to pass <code>context.commandEnv ?? undefined</code> as the 3rd arg. Probe/list/port <code>executeCommand</code> calls stay <code>undefined</code>.</td></tr>
+  <tr><td>Non-exec routes</td><td>Headers are parsed-and-validated whenever any <code>x-sandbox-env-*</code> header is present (so blocklist/limit violations always 400), but the map only takes <em>effect</em> on run-command/run-app. On other routes it is ignored (lenient); documented.</td></tr>
+  <tr><td>run-app lifetime</td><td>Accepted &amp; documented: <code>run-app</code> backgrounds a long-lived process, so its injected env is inherited by that process and outlives the request — which is the intended use (the app needs the token).</td></tr>
+  <tr><td>MCP plane</td><td>Out of scope for v1. <code>createMcpServer</code> is built once per session with a fixed init-time context; tool handlers receive only JSON-RPC args, not per-call HTTP headers, and the session is auth-pinned. Per-call header injection needs a transport-boundary redesign. Documented as a follow-up; REST-only now.</td></tr>
+</table>
+
+<h2>Plan — steps, acceptance criteria, evidence</h2>
+<table>
+  <tr><th>#</th><th>Step</th><th>Acceptance criteria</th><th>Evidence</th></tr>
+  <tr><td>1</td><td><strong>Validation + parsing helper</strong> (<code>src/server/validation.ts</code>): env limit constants, blocklist set/prefixes, <code>parseSandboxEnvHeaders(rawHeaders: string[]): Record&lt;string,string&gt; | undefined</code> (takes <code>request.rawHeaders</code>; undefined when no matching header; throws <code>BadRequestError</code> on violation).</td><td>Uppercase normalization; blocklist (exact + prefix) rejected; charset/length/count/total caps enforced; duplicate + case-variant collisions rejected; empty suffix (<code>X-Sandbox-Env-</code>) rejected; returns undefined when no headers.</td><td>New <code>test/sandbox-env-headers.test.mjs</code>: happy path, each blocklist family, each limit boundary (incl. 9 KiB value, &gt;24 KiB total), duplicate name, case-variant collision, empty suffix, bad charset. <code>npm test</code> green; eslint clean.</td></tr>
+  <tr><td>2</td><td><strong>Thread commandEnv</strong> (<code>types.ts</code>, <code>daytonaProvider.ts</code>): add field; pass <code>context.commandEnv</code> as 3rd arg in <code>runCommand</code> + <code>runApp</code> only.</td><td>run-command/run-app forward the map; probes (<code>pwd</code> 530/541), <code>listFiles</code> find (275), port probe (733) still pass <code>undefined</code>; tsc compiles.</td><td>Extend <code>test/daytona-provider.test.mjs</code> mock to capture the 3rd arg; assert env present on run-command/run-app, absent on pwd/find calls. Diff of the four untouched call sites.</td></tr>
+  <tr><td>3</td><td><strong>Wire into REST</strong> (<code>src/server/httpServer.ts</code>): raise <code>maxHeaderSize</code> to <code>SANDBOX_MAX_HEADER_BYTES</code> in <code>createServer</code>; call <code>parseSandboxEnvHeaders(request.rawHeaders)</code> in <code>handleRequest</code>, attach to <code>context.commandEnv</code>; <code>BadRequestError</code> → 400 (existing mapping at httpServer.ts:212).</td><td>run-command with valid header → executeCommand receives env; blocklisted/oversized (9 KiB value, &gt;24 KiB total) → clean 400 name-only message via real <code>fetch</code>; no header → unchanged behavior.</td><td><code>test/http-server.test.mjs</code> cases via <code>fetch</code> with <code>X-Sandbox-Env-*</code>, asserting propagation (mock ops/provider capturing env) and 400s incl. the size boundaries. <code>npm test</code> green.</td></tr>
+  <tr><td>4</td><td><strong>MCP out of scope</strong> (no code): documented decision + reason; confirm no MCP path silently mis-accepts.</td><td>Decision recorded with the technical reason; no misleading silent accept/ignore in MCP code.</td><td>Note in API_REFERENCE.md + this PRD; follow-up text.</td></tr>
+  <tr><td>5</td><td><strong>No-leakage test (security gate)</strong>: sentinel secret value never appears in captured logs, response body, or <code>/metrics</code> snapshot for <strong>both</strong> run-command and run-app; context never wholesale-stringified. (A2: <code>LogEvent</code> has an index signature so TS won't catch an accidental <code>commandEnv</code> log — this test is load-bearing.)</td><td>With <code>SENTINEL-SECRET-&lt;uuid&gt;</code>: capturing logger zero occurrences on run-command AND run-app; response JSON zero (command chosen not to echo it); <code>/metrics</code> snapshot zero. Rationale notes Daytona error text does not echo the request env map (A5).</td><td>Test with a capturing logger + serialized-output assertions over both exec routes.</td></tr>
+  <tr><td>6</td><td><strong>Docs</strong> (<code>API_REFERENCE.md</code>, <code>README.md</code>): header convention, uppercase normalization, blocklist summary (framed as defense-in-depth, not escalation-prevention — A4), limits, per-command/REST-only semantics, "visible to all processes in the sandbox" note, an <strong>explicit run-app line</strong> that injected env is inherited by the long-lived app process and outlives the request (use distinct <code>sandboxName</code> for isolation — A3), MCP-not-supported.</td><td>All present and accurate; numbers cross-checked against Step 1 constants (no drift).</td><td>Diff review; constant cross-check.</td></tr>
+  <tr><td>7</td><td><strong>Full validation + review.</strong></td><td><code>npm test</code> green; <code>eslint .</code> clean; impl-review gate no <code>fail</code>; taste/originality ≥ 4 on the API/docs surface.</td><td>Full command output; reviewer findings addressed.</td></tr>
+</table>
+
+<h2>Validation commands</h2>
+<pre>npm run build
+npm test          # builds, then node --test test/*.test.mjs
+npx eslint .
+node --test test/sandbox-env-headers.test.mjs test/daytona-provider.test.mjs test/http-server.test.mjs   # targeted</pre>
+
+<h2>Security &amp; privacy constraints</h2>
+<ul>
+  <li>The leakage invariant above is the central property; highest regression risk is any future code that logs the whole <code>context</code> or adds <code>commandEnv</code> to a <code>LogEvent</code> — guarded by a field comment + the Step 5 sentinel test.</li>
+  <li>Per-command scoping prevents cross-client persistence, but while a command runs the injected env is visible to <strong>all</strong> processes in that shared sandbox — documented; hard isolation = distinct <code>sandboxName</code>.</li>
+  <li>Blocklist matched on the normalized uppercase name (closes case-variant bypass). Env passed as a structured map, never interpolated into the command string (no shell injection). All 400 messages cite names only, never values. Count/size caps bound DoS before map allocation.</li>
+</ul>
+
+<h2>LLM-as-judge rubric</h2>
+<table>
+  <tr><th>Area</th><th>Judgment</th></tr>
+  <tr><td>Correctness</td><td>Env reaches executeCommand only on run-command/run-app; probes untouched; normalization + blocklist + limits correct; no regressions.</td></tr>
+  <tr><td>Security/privacy</td><td>No value in logs/audit/telemetry/state/checkpoints/response/errors; blocklist can't be bypassed; no shell injection.</td></tr>
+  <tr><td>Acceptance coverage</td><td>Every criterion evidenced by a named test.</td></tr>
+  <tr><td>Simplicity</td><td>Reuses validation/context/test idioms; no new deps; four-line provider change.</td></tr>
+  <tr><td>Taste (1–5)</td><td>Header convention, error messages, docs clarity. &lt;4 triggers repair.</td></tr>
+  <tr><td>Originality (1–5)</td><td>Fits the project; not cookie-cutter. &lt;4 triggers repair.</td></tr>
+</table>
+
+<h2>Non-goals</h2>
+<ul>
+  <li>MCP-plane env headers (documented follow-up; infeasible with current session-bound transport).</li>
+  <li>stdio <code>mcpServer.ts</code> mode (single-tenant/local).</li>
+  <li>Per-account allowlist config or a new capability gate (excluded by user decision).</li>
+  <li>Persisting env into create/state/checkpoints; applying env to non-exec routes or internal probes.</li>
+  <li>Any new runtime dependency.</li>
+</ul>
+
+<h2>Final acceptance</h2>
+<ul>
+  <li>All step criteria pass with evidence in the <a href="sandbox-env-headers-progress.html">progress log</a>.</li>
+  <li><code>npm run build</code>, <code>npm test</code>, <code>eslint .</code> green.</li>
+  <li>Sentinel no-leakage test passes (no secret value anywhere it shouldn't be).</li>
+  <li>End-to-end: a run-command request with <code>X-Sandbox-Env-GITHUB_TOKEN</code> results in <code>executeCommand(cmd, undefined, { GITHUB_TOKEN: … }, 60)</code>; a blocklisted name → 400.</li>
+  <li>Implementation-review gate findings addressed or dispositioned.</li>
+</ul>

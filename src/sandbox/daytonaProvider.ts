@@ -111,6 +111,39 @@ function createDefaultLockProvider(env: Record<string, string | undefined>): Loc
   return new InProcessLockProvider();
 }
 
+/**
+ * Run a command exec, and if it throws, redact any injected env VALUE from the
+ * error message before it propagates. Defense-in-depth for the central
+ * never-log-secrets invariant: the Daytona SDK does not put the request body
+ * (which carries the env map) into thrown error text on the normal path, but
+ * a remote toolbox that echoed the request payload in an error response would
+ * otherwise reach the server log and the HTTP response. Scrubbing at this
+ * boundary neutralizes that regardless of upstream behavior. Env-free calls
+ * are returned untouched.
+ */
+async function runExecWithEnvScrub<T>(
+  exec: () => Promise<T>,
+  commandEnv: Record<string, string> | undefined,
+): Promise<T> {
+  try {
+    return await exec();
+  } catch (error) {
+    const values = commandEnv ? Object.values(commandEnv).filter((v) => v.length > 0) : [];
+    if (values.length === 0) throw error;
+    const original = error instanceof Error ? error.message : String(error);
+    let scrubbed = original;
+    for (const value of values) {
+      if (scrubbed.includes(value)) scrubbed = scrubbed.split(value).join('***');
+    }
+    if (scrubbed === original) throw error;
+    // Deliberately no `cause`: the original error's message/stack still contain
+    // the raw secret, so attaching it would re-leak exactly what we just
+    // scrubbed. The scrubbed message carries the diagnostic content.
+    // eslint-disable-next-line preserve-caught-error
+    throw new Error(scrubbed);
+  }
+}
+
 export class DaytonaSandboxProvider implements SandboxProvider {
   private readonly sandboxes = new Map<string, DaytonaSandbox>();
   /**
@@ -348,7 +381,13 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   async runCommand(context: SandboxTenantContext, command: string): Promise<CommandResult> {
     return await this.withSandboxRecovery(context, async () => {
       const sandbox = await this.requireSandbox(context);
-      const result = await sandbox.process.executeCommand(command, undefined, undefined, 60);
+      // 3rd arg = per-request env from X-Sandbox-Env-* headers (secrets). Only
+      // the user command receives it; internal probes stay env-free. Any error
+      // thrown here is scrubbed of env values before it can be logged/returned.
+      const result = await runExecWithEnvScrub(
+        () => sandbox.process.executeCommand(command, undefined, context.commandEnv, 60),
+        context.commandEnv,
+      );
       return {
         exitCode: result.exitCode,
         stdout: result.artifacts?.stdout ?? result.result ?? '',
@@ -360,11 +399,17 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   async runApp(context: SandboxTenantContext): Promise<SandboxStatus> {
     return await this.withSandboxRecovery(context, async () => {
       const sandbox = await this.requireSandbox(context);
-      const startResult = await sandbox.process.executeCommand(
-        `cd app && (nohup env PORT=${DEFAULT_APP_PORT} npm start > /tmp/app.log 2>&1 &) && echo started`,
-        undefined,
-        undefined,
-        30,
+      // Per-request env from X-Sandbox-Env-* headers (secrets). Inherited by
+      // the backgrounded app process, so it outlives the request — intended,
+      // since the app needs the token. Only run-command/run-app receive env.
+      const startResult = await runExecWithEnvScrub(
+        () => sandbox.process.executeCommand(
+          `cd app && (nohup env PORT=${DEFAULT_APP_PORT} npm start > /tmp/app.log 2>&1 &) && echo started`,
+          undefined,
+          context.commandEnv,
+          30,
+        ),
+        context.commandEnv,
       );
 
       if (startResult.exitCode !== 0) {
