@@ -4,6 +4,7 @@ import * as z from 'zod/v3';
 import type { SandboxTenantContext } from '../sandbox/types.js';
 import { requireScopes } from './authorization.js';
 import type { SandboxOperations } from './operations.js';
+import { parseSandboxEnvHeadersFromRecord } from './validation.js';
 
 export type McpServerOptions = {
   onToolResult?: (event: { tool: string; sandboxName: string; isError: boolean }) => void;
@@ -157,14 +158,14 @@ export function createMcpServer(
       sandbox: z.string().optional().describe('Optional sandbox name, defaults to default'),
       command: z.string().describe('Shell command to execute inside the sandbox'),
     } as any,
-    async (args: any) => withScope('exec', 'sandbox_run_command', args?.sandbox, async () => textResult(await operations.runCommand(args, withSandbox(context, args?.sandbox)))),
+    async (args: any, extra: any) => withScope('exec', 'sandbox_run_command', args?.sandbox, async () => textResult(await operations.runCommand(args, withCommandEnv(withSandbox(context, args?.sandbox), extra)))),
   );
 
   server.tool(
     'sandbox_run_app',
     'Start the app in app/ and return sandbox status with preview URL if available.',
     { sandbox: z.string().optional().describe('Optional sandbox name, defaults to default') } as any,
-    async (args: any) => withScope('exec', 'sandbox_run_app', args?.sandbox, async () => textResult(await operations.runApp(withSandbox(context, args?.sandbox)))),
+    async (args: any, extra: any) => withScope('exec', 'sandbox_run_app', args?.sandbox, async () => textResult(await operations.runApp(withCommandEnv(withSandbox(context, args?.sandbox), extra)))),
   );
 
   server.tool(
@@ -194,6 +195,30 @@ export function createMcpServer(
 
 function withSandbox(context: SandboxTenantContext, sandboxName?: string): SandboxTenantContext {
   return { ...context, sandboxName: sandboxName?.trim() || context.sandboxName || 'default' };
+}
+
+/**
+ * Attach per-call env from `X-Sandbox-Env-*` headers on the MCP request. The
+ * Streamable HTTP transport surfaces each call's headers to the tool handler
+ * as `extra.requestInfo.headers`; the bearer token rides every MCP request, so
+ * client-configured static headers arrive on every tool call too — giving
+ * per-command scoping that matches the REST path. Throws BadRequestError on a
+ * blocklisted/oversized name, which withScope turns into a tool error whose
+ * message cites the name only (never the value). Values are secrets: never
+ * logged (the MCP tool-call log records only tool/tenant/sandbox).
+ */
+/**
+ * Minimal shape we rely on from the tool handler's `extra`. Typed (rather than
+ * `any`) so that if a future SDK renames/moves `requestInfo.headers`, this
+ * fails at compile time instead of silently dropping env injection.
+ */
+type ToolCallExtra = {
+  requestInfo?: { headers?: Record<string, string | string[] | undefined> };
+};
+
+function withCommandEnv(context: SandboxTenantContext, extra: ToolCallExtra | undefined): SandboxTenantContext {
+  const commandEnv = parseSandboxEnvHeadersFromRecord(extra?.requestInfo?.headers);
+  return commandEnv ? { ...context, commandEnv } : context;
 }
 
 function textResult(data: unknown) {
