@@ -207,9 +207,17 @@ function withSandbox(context: SandboxTenantContext, sandboxName?: string): Sandb
  * message cites the name only (never the value). Values are secrets: never
  * logged (the MCP tool-call log records only tool/tenant/sandbox).
  */
-function withCommandEnv(context: SandboxTenantContext, extra: any): SandboxTenantContext {
-  const headers = extra?.requestInfo?.headers as Record<string, string | string[] | undefined> | undefined;
-  const commandEnv = parseSandboxEnvHeadersFromRecord(headers);
+/**
+ * Minimal shape we rely on from the tool handler's `extra`. Typed (rather than
+ * `any`) so that if a future SDK renames/moves `requestInfo.headers`, this
+ * fails at compile time instead of silently dropping env injection.
+ */
+type ToolCallExtra = {
+  requestInfo?: { headers?: Record<string, string | string[] | undefined> };
+};
+
+function withCommandEnv(context: SandboxTenantContext, extra: ToolCallExtra | undefined): SandboxTenantContext {
+  const commandEnv = parseSandboxEnvHeadersFromRecord(extra?.requestInfo?.headers);
   return commandEnv ? { ...context, commandEnv } : context;
 }
 
